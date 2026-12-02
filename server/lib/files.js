@@ -161,6 +161,46 @@ export function deleteFile(dataDir, id) {
   return true;
 }
 
+ /** 保存用户在内置查看器里生成的批注副本：原件不动，另存 marked.pdf / marked.jpg */
+export function saveMarked(dataDir, id, body = {}) {
+  const m = readMeta(dataDir, id);
+  if (!m) throw new Error('文件不存在');
+  const ext = (String(body.ext || '.pdf')).toLowerCase();
+  if (!['.pdf', '.jpg', '.jpeg', '.png'].includes(ext)) throw new Error('批注版只支持 pdf/jpg/png');
+  const buf = Buffer.from(String(body.data || '').replace(/^data:.*?;base64,/, ''), 'base64');
+  if (!buf.length) throw new Error('批注内容为空');
+  if (buf.length > MAX_FILE) throw new Error('批注版超过 25MB');
+  const dir = fileDir(dataDir, id);
+  if (m.marked && m.marked.stored && m.marked.stored !== 'marked' + ext) {
+    try { fs.unlinkSync(path.join(dir, m.marked.stored)); } catch (e) {}
+  }
+  const stored = 'marked' + ext;
+  fs.writeFileSync(path.join(dir, stored), buf);
+  const now = new Date().toISOString();
+  m.version = Number(m.version || 1) + 1;
+  m.marked = {
+    stored,
+    ext,
+    mime: EXT_MIME[ext] || 'application/octet-stream',
+    size: buf.length,
+    name: String(body.name || ('marked' + ext)).slice(0, 120),
+    note: String(body.note || '').slice(0, 500),
+    version: m.version,
+    updatedAt: now,
+  };
+  m.updatedAt = now;
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(m, null, 2));
+  return withCode(m);
+}
+
+export function readMarked(dataDir, id) {
+  const m = readMeta(dataDir, id);
+  if (!m || !m.marked || !m.marked.stored) return null;
+  const p = path.join(fileDir(dataDir, id), m.marked.stored);
+  if (!fs.existsSync(p)) return null;
+  return { meta: m, mark: m.marked, path: p };
+}
+
 export function categories(dataDir) {
   const used = new Set();
   for (const m of allMeta(dataDir)) if (m.category) used.add(m.category);
