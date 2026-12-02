@@ -14,6 +14,9 @@
   let timer = null;
   let pendingBank = null;   // 导入预览中、尚未入库的题库
   let busy = false;
+  let browse = null;        // { bankId, onlyMarked }
+  let updateInfo = null;
+  let updateQuiet = true;
 
   // ── 基础工具 ─────────────────────────────────────────────
   function esc(s) {
@@ -45,6 +48,7 @@
     if (!d.banks || typeof d.banks !== 'object') d.banks = {};
     if (!Array.isArray(d.attempts)) d.attempts = [];
     if (!d.wrong || typeof d.wrong !== 'object') d.wrong = {};
+    if (!d.notes || typeof d.notes !== 'object') d.notes = {};
     if (!d.settings || typeof d.settings !== 'object') d.settings = {};
     if (typeof d.settings.goal !== 'number') d.settings.goal = 20;
     if (d.session && !Array.isArray(d.session.ids)) d.session = null;
@@ -68,6 +72,23 @@
   }
   function wrongKeysOfBank(bankId) {
     return Object.keys(db.wrong).filter((k) => k.indexOf(bankId + ':') === 0);
+  }
+  function noteKey(bankId, qid) { return bankId + ':' + qid; }
+  function getNote(bankId, qid) { return db.notes[noteKey(bankId, qid)] || {}; }
+  function setNote(bankId, qid, patch) {
+    const k = noteKey(bankId, qid);
+    const cur = db.notes[k] || {};
+    const next = Object.assign({}, cur, patch);
+    if (!next.star && (!next.tags || !next.tags.length)) delete db.notes[k];
+    else db.notes[k] = next;
+    save();
+  }
+  function markedCount(bankId) {
+    return Object.keys(db.notes).filter((k) => {
+      if (k.indexOf(bankId + ':') !== 0) return false;
+      const n = db.notes[k];
+      return n && (n.star || (n.tags && n.tags.length));
+    }).length;
   }
   function bankStats(bank) {
     const atts = db.attempts.filter((a) => a.bankId === bank.id);
@@ -131,6 +152,7 @@
   }
 
   function render() {
+    if (browse) { renderBrowse(); return; }
     if (db.session) { renderQuiz(); return; }
     if (tab === 'wrong') renderWrong();
     else if (tab === 'me') renderMe();
@@ -164,7 +186,8 @@
       const rate = st.rate;
       html += '<div class="card">' +
         '<div class="bank-head"><div style="flex:1"><p class="bank-title">' + esc(b.title) + '</p>' +
-        '<div class="bank-meta">共 ' + st.total + ' 题 · 已做 ' + st.done + ' 题 · ' + (st.wrong ? '错题 ' + st.wrong : '暂无错题') + '</div></div>' +
+        '<div class="bank-meta">共 ' + st.total + ' 题 · 已做 ' + st.done + ' 题 · ' + (st.wrong ? '错题 ' + st.wrong : '暂无错题') +
+        (markedCount(b.id) ? ' · 标记 ' + markedCount(b.id) : '') + '</div></div>' +
         '<span class="pill">v' + (b.version || 1) + '</span></div>' +
         '<div class="bar"><i style="width:' + (st.total ? Math.round((st.done / st.total) * 100) : 0) + '%"></i></div>' +
         '<div class="stat-row"><span><b>' + rate + '%</b>正确率</span><span><b>' + st.attempts + '</b>答题记录</span></div>' +
@@ -173,9 +196,103 @@
           ? '<button class="btn primary" data-act="resume">继续上次（' + (db.session.idx + 1) + '/' + db.session.ids.length + '）</button>'
           : '<button class="btn primary" data-act="start" data-bank="' + b.id + '" data-mode="seq">顺序练习</button>') +
         '<button class="btn" data-act="start" data-bank="' + b.id + '" data-mode="random">随机 20 题</button>' +
+        '<button class="btn ghost" data-act="browse" data-bank="' + b.id + '">浏览整卷</button>' +
         (st.wrong ? '<button class="btn ghost" data-act="start" data-bank="' + b.id + '" data-mode="wrong">错题 ' + st.wrong + '</button>' : '') +
         '</div></div>';
     }
+    view.innerHTML = html;
+  }
+
+  // ── 整卷浏览 ─────────────────────────────────────────────────
+  function openBrowse(bankId) {
+    const bank = db.banks[bankId];
+    if (!bank || !bank.questions || !bank.questions.length) { toast('这个题库还没有题目'); return; }
+    if (db.session) {
+      if (!confirm('浏览整卷会退出当前练习（已答的记录会保存），继续？')) return;
+      db.session = null;
+      clearInterval(timer);
+      save();
+    }
+    browse = { bankId, onlyMarked: false };
+    renderBrowse();
+  }
+
+  function renderBrowse() {
+    const b = browse;
+    const bank = db.banks[b.bankId];
+    if (!bank) { browse = null; render(); return; }
+    const only = b.onlyMarked;
+    const notes = {};
+    (bank.questions || []).forEach((q) => { notes[q.id] = getNote(bank.id, q.id); });
+    const visible = (bank.questions || []).filter((q) => {
+      const n = notes[q.id] || {};
+      return !only || n.star || (n.tags && n.tags.length);
+    });
+    const stars = Object.keys(notes).filter((k) => notes[k].star).length;
+
+    let html = '<div class="browse-top"><button class="icon-btn" data-act="browse-exit">✕</button>' +
+      '<div class="grow"><div class="browse-title">' + esc(bank.title) + '</div>' +
+      '<div class="browse-sub">' + visible.length + ' / ' + (bank.questions || []).length + ' 题 · 标记 ' + stars + '</div></div>' +
+      '<button class="btn ghost small' + (only ? ' on' : '') + '" data-act="browse-filter">' + (only ? '看全部' : '只看标记') + '</button></div>';
+
+    if (!visible.length) {
+      html += '<div class="empty"><h2>还没有标记</h2><p>点题目右上角的星标，或者加一个知识点标签。</p>' +
+        '<button class="btn primary" data-act="browse-filter">看全部题目</button></div>';
+      view.innerHTML = html;
+      return;
+    }
+
+    let lastTopic = '__none';
+    let lastPaper = null;
+    (bank.questions || []).forEach((q, i) => {
+      const n = notes[q.id] || {};
+      if (only && !(n.star || (n.tags && n.tags.length))) return;
+      const topic = q.topic || '';
+      const topicName = topicTitle(bank, topic) || '未分类';
+      const paper = (q.tags || [])[0] || '';
+      if (topic !== lastTopic) {
+        if (lastPaper && paper && paper !== lastPaper) {
+          html += '<div class="paper-sep">' + esc(paper) + '</div>';
+        }
+        html += '<div class="section-head">' + esc(topicName) + '</div>';
+        lastTopic = topic;
+        lastPaper = paper || lastPaper;
+      }
+      const open = !!n.open;
+      const isChoice = q.type === 'single' || q.type === 'multiple';
+      const tags = (n.tags || []).slice();
+      html += '<div class="browse-q' + (n.star ? ' starred' : '') + '">' +
+        '<div class="browse-meta"><span class="num">' + (q.num || i + 1) + '</span>' +
+        '<span class="type">' + (TYPE_LABEL[q.type] || q.type) + '</span>' +
+        '<span class="grow"></span>' +
+        '<button class="star' + (n.star ? ' on' : '') + '" data-act="star" data-bank="' + bank.id + '" data-qid="' + q.id + '" title="标记">' +
+        (n.star ? '★' : '☆') + '</button></div>' +
+        '<div class="stem">' + esc(q.stem) + '</div>';
+
+      if (isChoice && q.options && q.options.length) {
+        html += '<div class="browse-opts">' + q.options.map((o) => {
+          const correct = open && (q.answer || []).indexOf(o.k) >= 0;
+          return '<div class="browse-opt' + (correct ? ' ok' : '') + '"><span class="k">' + esc(o.k) + '</span><span>' + esc(o.t) + '</span></div>';
+        }).join('') + '</div>';
+      }
+
+      if (open) {
+        html += '<div class="browse-answer"><div class="label">参考答案</div>' +
+          '<div class="body">' + esc((q.answer || []).join('\n') || '（题库未填参考答案）') +
+          (q.explain ? '\n\n' + esc(q.explain) : '') + '</div></div>';
+      } else {
+        html += '<div class="browse-actions"><button class="btn ghost small" data-act="reveal-answer" data-bank="' + bank.id + '" data-qid="' + q.id + '">查看答案</button></div>';
+      }
+
+      html += '<div class="tag-row">';
+      tags.forEach((t) => {
+        html += '<span class="tag">' + esc(t) + '<button data-act="untag" data-bank="' + bank.id + '" data-qid="' + q.id + '" data-tag="' + esc(t) + '">×</button></span>';
+      });
+      html += '<button class="tag-add" data-act="add-tag" data-bank="' + bank.id + '" data-qid="' + q.id + '">+ 知识点</button></div>';
+
+      html += '</div>';
+    });
+
     view.innerHTML = html;
   }
 
@@ -503,6 +620,13 @@
     } catch (e) { return '未配置'; }
   }
 
+  function appVersion() {
+    try {
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.0.2';
+    } catch (e) {}
+    return '0.0.2';
+  }
+
   function renderMe() {
     const all = db.attempts;
     const correct = all.filter((a) => a.correct).length;
@@ -514,10 +638,13 @@
     let html = '<div class="top"><h1>我的</h1></div>' +
       '<div class="card">' +
       '<div class="row"><span class="k">服务器</span><span class="v" style="max-width:52%;text-align:right;word-break:break-all">' + esc(serverLabel()) + '</span></div>' +
+      '<div class="row"><span class="k">应用版本</span><span class="v">' + esc(appVersion()) +
+      (updateInfo && updateInfo.hasUpdate ? ' · <b style="color:var(--green)">可更新 ' + esc(updateInfo.tag) + '</b>' : '') + '</span></div>' +
       '<div class="row"><span class="k">缓存题库</span><span class="v">' + bs.length + ' 个 · ' + totalQ + ' 题</span></div>' +
       '<div class="row"><span class="k">累计做题</span><span class="v">' + all.length + ' 题 · 正确率 ' + (all.length ? Math.round((correct / all.length) * 100) : 0) + '%</span></div>' +
       '<div class="row"><span class="k">练习天数</span><span class="v">' + Object.keys(days).length + ' 天</span></div>' +
       '<div class="actions" style="margin-top:12px">' +
+      '<button class="btn" data-act="check-update">检查更新</button>' +
       '<button class="btn" data-act="edit-server">改服务器地址</button>' +
       '<button class="btn ghost" data-act="sync">同步题库</button></div></div>';
 
@@ -529,7 +656,7 @@
       '<div class="hint">答题记录会尝试同步到服务器；离线时留在本机，联网后补传。</div>' +
       '<div class="actions"><button class="btn danger" data-act="clear">清空本地数据</button></div></div>';
 
-    html += '<div class="hint" style="text-align:center;margin-top:20px">QuizBook 0.0.1 · 手机刷题</div>';
+    html += '<div class="hint" style="text-align:center;margin-top:20px">QuizBook ' + esc(appVersion()) + ' · 手机刷题</div>';
     view.innerHTML = html;
   }
 
@@ -564,6 +691,58 @@
       '<input class="text" id="serverInput" value="' + esc(cur) + '" placeholder="http://192.168.1.10:8730">' +
       '<div class="actions"><button class="btn" data-act="close-modal">取消</button><button class="btn primary" data-act="save-server">保存并测试</button></div>');
   }
+
+  // ── 更新（GitHub Releases）──────────────────────────────────
+  function checkUpdate(quiet) {
+    if (!QB.hasNative() || !window.Native.checkUpdate) {
+      if (!quiet) toast('网页版请直接刷新；应用内更新只在安卓包里可用');
+      return;
+    }
+    updateQuiet = !!quiet;
+    if (!quiet) toast('正在检查更新…');
+    try { Native.checkUpdate(); } catch (e) { if (!quiet) toast('检查失败：' + e.message); }
+  }
+
+  function openUpdateModal() {
+    if (!updateInfo || !updateInfo.hasUpdate) return;
+    const notes = updateInfo.notes ? esc(updateInfo.notes) : '（这个版本没有写更新说明）';
+    openModal('<h3>发现新版本 ' + esc(updateInfo.tag) + '</h3>' +
+      '<div class="sub">当前 ' + esc(updateInfo.current || appVersion()) + ' → ' + esc(updateInfo.tag) + '</div>' +
+      '<div class="browse-answer" style="margin-top:12px"><div class="body">' + notes + '</div></div>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">以后再说</button>' +
+      '<button class="btn primary" data-act="download-update">下载并安装</button></div>');
+  }
+
+  function startUpdateDownload() {
+    if (!updateInfo || !updateInfo.url) { toast('没有下载地址'); return; }
+    openModal('<h3>正在下载更新</h3><div class="sub">' + esc(updateInfo.tag) + '</div>' +
+      '<div class="bar" style="margin:16px 0"><i id="upBar" style="width:0%"></i></div>' +
+      '<div class="hint" id="upPct">0%</div>');
+    try { Native.downloadUpdate(updateInfo.url, updateInfo.tag); } catch (e) { toast('下载失败：' + e.message); }
+  }
+
+  window.__qbUpdate = function (res) {
+    if (!res || !res.ok) {
+      if (!updateQuiet) toast('检查更新失败：' + ((res && res.error) || '网络错误'));
+      return;
+    }
+    updateInfo = res;
+    if (res.hasUpdate) {
+      toast('发现新版本 ' + res.tag);
+      if (tab === 'me') renderMe();
+    } else if (!updateQuiet) {
+      toast('已是最新版本 ' + (res.current || appVersion()));
+    }
+  };
+  window.__qbUpdateProgress = function (pct) {
+    const bar = $('upBar');
+    const p = $('upPct');
+    if (bar) bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    if (p) p.textContent = pct >= 100 ? '下载完成，正在打开安装器…' : '下载中 ' + pct + '%';
+  };
+  window.__qbUpdateFailed = function () {
+    toast('更新下载失败，可以稍后在「我的」重试');
+  };
 
   // ── 导入 ─────────────────────────────────────────────────
   function fileToBase64(file) {
@@ -656,6 +835,7 @@
     const tabBtn = e.target.closest('#tabs button');
     if (tabBtn) {
       if (db.session) { save(); db.session = null; }
+      if (browse) browse = null;
       clearInterval(timer);
       showTab(tabBtn.getAttribute('data-tab'));
       return;
@@ -670,6 +850,51 @@
 
     if (act === 'sync') { syncBanks(false); return; }
     if (act === 'go-me') { showTab('me'); return; }
+    if (act === 'browse') { openBrowse(b.getAttribute('data-bank')); return; }
+    if (act === 'browse-exit') { browse = null; render(); return; }
+    if (act === 'browse-filter') {
+      if (browse) { browse.onlyMarked = !browse.onlyMarked; renderBrowse(); }
+      return;
+    }
+    if (act === 'star') {
+      const bk = b.getAttribute('data-bank');
+      const qid = b.getAttribute('data-qid');
+      const n = getNote(bk, qid);
+      setNote(bk, qid, { star: !n.star });
+      renderBrowse();
+      return;
+    }
+    if (act === 'add-tag') {
+      const bk = b.getAttribute('data-bank');
+      const qid = b.getAttribute('data-qid');
+      const t = (prompt('加一个知识点标签（例如：事务、索引、范式）') || '').trim();
+      if (!t) return;
+      const n = getNote(bk, qid);
+      const tags = (n.tags || []).slice();
+      if (tags.indexOf(t) < 0) tags.push(t);
+      setNote(bk, qid, { tags });
+      renderBrowse();
+      return;
+    }
+    if (act === 'untag') {
+      const bk = b.getAttribute('data-bank');
+      const qid = b.getAttribute('data-qid');
+      const t = b.getAttribute('data-tag');
+      const n = getNote(bk, qid);
+      setNote(bk, qid, { tags: (n.tags || []).filter((x) => x !== t) });
+      renderBrowse();
+      return;
+    }
+    if (act === 'reveal-answer') {
+      const bk = b.getAttribute('data-bank');
+      const qid = b.getAttribute('data-qid');
+      const n = getNote(bk, qid);
+      setNote(bk, qid, { open: !n.open });
+      renderBrowse();
+      return;
+    }
+    if (act === 'check-update') { checkUpdate(false); return; }
+    if (act === 'download-update') { startUpdateDownload(); return; }
     if (act === 'start') {
       const bankId = b.getAttribute('data-bank');
       const mode = b.getAttribute('data-mode');
@@ -832,6 +1057,7 @@
     syncBanks(true);
     flushAttempts();
     setTimeout(flushAttempts, 5000);
+    if (QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
   }
 
   init();
