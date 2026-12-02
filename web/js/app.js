@@ -795,15 +795,16 @@
 
     html += '<div class="file-list">';
     list.forEach((f) => {
-      html += '<div class="file-card" data-act="file-detail" data-id="' + f.id + '">' +
+      html += '<div class="file-card" data-act="file-view" data-id="' + f.id + '">' +
         '<div class="file-code">' + esc(f.code || '') + '</div>' +
         '<div class="grow"><div class="file-name">' + esc(f.name) + '</div>' +
         '<div class="file-meta">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · ' + esc(f.category || '未分类') +
         ' · ' + fmtDate(f.updatedAt) + (f.marked ? ' · <b class="pending">有批注版</b>' : '') +
         (f._pending ? ' · <b class="pending">未上传修改</b>' : '') + '</div></div>' +
+        '<button class="file-more" data-act="file-detail" data-id="' + f.id + '" title="文件信息与更多操作">⋯</button>' +
         '<span class="file-ext">' + extLabel(f) + '</span></div>';
     });
-    html += '</div><div class="hint" style="text-align:center;margin-top:14px">点文件查看详情；长按/右键可打开原文件</div>';
+    html += '</div><div class="hint" style="text-align:center;margin-top:14px">点文件直接查看；右侧「⋯」看文件信息、替换或删除。</div>';
     view.innerHTML = html;
   }
 
@@ -837,20 +838,27 @@
     const raw = db.filesCache.find((f) => f.id === id);
     if (!raw) return;
     const f = fileView(raw);
+    const peers = db.filesCache.filter((x) => x.id !== id && x.category === f.category).slice(0, 8);
+    const related = peers.length
+      ? '<div class="related-index"><div class="label">同分类资料 · ' + esc(f.category || '未分类') + '</div><div class="chip-row">' +
+        peers.map((x) => '<button class="chip" data-act="file-view" data-id="' + x.id + '">' + esc(x.code) + ' ' + esc(x.name) + '</button>').join('') +
+        '</div></div>'
+      : '';
     let preview = '';
     const ext = (f.ext || '').toLowerCase();
     if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].indexOf(ext) >= 0) {
       preview = '<img class="file-preview" src="' + esc(fileUrl(f)) + '" alt="' + esc(f.name) + '">';
     }
-    openModal('<h3>' + esc(f.code) + ' · ' + esc(f.name) + '</h3>' +
+    openModal('<div class="detail-head"><h3>' + esc(f.code) + ' · ' + esc(f.name) + '</h3>' +
+      '<button class="icon-btn" data-act="close-modal" title="关闭">✕</button></div>' +
       '<div class="sub">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · v' + (f.version || 1) +
       ' · ' + fmtDate(f.updatedAt) + (f._pending ? ' · 有本地未上传的修改' : '') + '</div>' +
       preview +
       (f.note ? '<div class="browse-answer" style="margin-top:10px"><div class="label">备注</div><div class="body">' + esc(f.note) + '</div></div>' : '') +
+      related +
       '<div class="actions" style="margin-top:12px">' +
       '<button class="btn primary" data-act="view-file" data-id="' + f.id + '">查看 / 批注</button>' +
       (f.marked ? '<button class="btn" data-act="open-marked" data-id="' + f.id + '">查看批注版</button>' : '') +
-      '<button class="btn ghost" data-act="open-file" data-id="' + f.id + '">外部打开</button>' +
       '<button class="btn ghost small" data-act="replace-file" data-id="' + f.id + '">替换文件</button>' +
       '<button class="btn ghost danger small" data-act="delete-file" data-id="' + f.id + '">移入垃圾站</button></div>' +
       '<details class="edit-box"><summary>改名称 / 分类 / 备注</summary>' +
@@ -909,12 +917,31 @@
     }
   }
 
-  // ── 内置查看器（PDF / 图片标注，Word 只读+旁注）──────────────
-  function viewerPageMarks() {
+  // ── 内置查看器：上下连续阅读 + 轻量侧栏批注 ───────────────
+  function marksForPage(page) {
     if (!viewer) return [];
-    const p = String(viewer.page);
-    if (!viewer.marks.pages[p]) viewer.marks.pages[p] = [];
-    return viewer.marks.pages[p];
+    const k = String(page || viewer.page || 1);
+    if (!viewer.marks.pages[k]) viewer.marks.pages[k] = [];
+    return viewer.marks.pages[k];
+  }
+
+  function viewerPageMarks() { return marksForPage(viewer ? viewer.page : 1); }
+
+  function redrawPageMarks(page) {
+    if (!viewer) return;
+    const c = document.querySelector('#viewerPages .mark-canvas[data-page="' + page + '"]');
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+    (viewer.marks.pages[String(page)] || []).forEach((o) => drawMarkObj(ctx, c.width, c.height, o));
+  }
+
+  function redrawMarks(page) {
+    if (!viewer) return;
+    if (page != null) { redrawPageMarks(page); return; }
+    Array.prototype.forEach.call(document.querySelectorAll('#viewerPages .mark-canvas'), (c) => {
+      redrawPageMarks(Number(c.getAttribute('data-page')));
+    });
   }
 
   function openViewer(id, opts) {
@@ -932,7 +959,7 @@
     else if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) type = 'image';
     else if (['.docx'].includes(ext)) type = 'docx';
     if (type === 'other') {
-      toast('这种格式先外部打开；内置查看目前支持 PDF / 图片 / docx');
+      toast('这种格式需要外部应用打开；PDF / 图片 / docx 可直接在资料库查看');
       openExternalFile(f);
       return;
     }
@@ -944,11 +971,17 @@
       type,
       page: 1,
       pageCount: 1,
-      tool: 'pen',
+      tool: '',
+      annotating: false,
+      showMarks: true,
       marks: { pages: JSON.parse(JSON.stringify(saved.pages || {})), note: saved.note || '' },
       drawing: null,
       pdf: null,
-      loading: false,
+      observer: null,
+      scrollHandler: null,
+      selectionHandler: null,
+      lastEditPage: 1,
+      selectionText: '',
     };
     buildViewerShell();
     loadViewer();
@@ -957,42 +990,151 @@
   function buildViewerShell() {
     const f = viewer.file;
     const readonly = viewer.marked;
-    let tools = '';
-    if (readonly) {
-      tools = '<span class="viewer-tip">批注版是只读副本，原件未改动</span>';
-    } else if (viewer.type === 'docx') {
-      tools = '<span class="viewer-tip">Word 只读模式：可以写旁注，正文编辑请外部打开后替换文件</span>';
-    } else {
-      tools = '<div class="vtool-row">' +
-        '<button class="vtool on" data-act="vtool" data-tool="pen">画笔</button>' +
-        '<button class="vtool" data-act="vtool" data-tool="high">高亮</button>' +
-        '<button class="vtool" data-act="vtool" data-tool="text">文字</button>' +
-        '<button class="vtool" data-act="vtool" data-tool="erase">橡皮</button>' +
-        '<button class="vtool" data-act="viewer-undo">撤销</button>' +
-        '<button class="vtool" data-act="viewer-clear">清空本页</button>' +
-        '</div>' +
-        (viewer.type === 'pdf'
-          ? '<div class="vpage-row"><button class="vtool" data-act="page-prev">‹</button>' +
-            '<span class="vpage-label" id="pageLabel">1 / 1</span>' +
-            '<button class="vtool" data-act="page-next">›</button></div>'
-          : '');
+    const editable = !readonly;
+    const drawable = editable && (viewer.type === 'pdf' || viewer.type === 'image');
+    let side = '';
+    if (editable) {
+      side += '<button class="vside" data-act="viewer-panel" title="打开批注侧栏"><span class="vside-ico">✎</span><span>批注</span></button>';
+      if (drawable) {
+        side += '<button class="vside" data-act="viewer-eye" id="eyeBtn"><span class="vside-ico">◉</span><span id="eyeLabel">标注</span></button>';
+        side += '<button class="vside" data-act="viewer-undo"><span class="vside-ico">↶</span><span>撤销</span></button>';
+      }
     }
-    if (readonly && viewer.type === 'pdf') {
-      tools += '<div class="vpage-row"><button class="vtool" data-act="page-prev">‹</button>' +
-        '<span class="vpage-label" id="pageLabel">1 / 1</span>' +
-        '<button class="vtool" data-act="page-next">›</button></div>';
+    side = side ? '<div class="viewer-side">' + side + '</div>' : '';
+
+    let panel = '';
+    if (editable) {
+      const tools = drawable
+        ? '<div class="annot-tools">' +
+          '<button class="vtool" data-act="vtool" data-tool="pen">画笔</button>' +
+          '<button class="vtool" data-act="vtool" data-tool="high">高亮</button>' +
+          '<button class="vtool" data-act="vtool" data-tool="text">文字</button>' +
+          '<button class="vtool" data-act="vtool" data-tool="erase">橡皮</button></div>' +
+          '<div class="annot-actions">' +
+          '<button class="vtool" data-act="viewer-undo">撤销</button>' +
+          '<button class="vtool" data-act="viewer-clear">清空本页</button>' +
+          '<button class="vtool" data-act="viewer-clear-all">清空全部</button></div>' +
+          '<div class="annot-list" id="annotList"></div>'
+        : '<div class="annot-tip">长按正文选中文字，可复制，或加入下方旁注。正文是只读排版。</div>';
+      panel = '<aside class="annot-panel hidden" id="annotPanel">' +
+        '<div class="annot-head"><b>批注</b><button class="icon-btn" data-act="viewer-panel">✕</button></div>' +
+        (drawable ? '<div class="annot-status"><span id="annotCount">0</span> 处笔迹 · 自动存在本机</div>' : '<div class="annot-status">旁注自动存在本机</div>') +
+        tools +
+        '<div class="annot-note-label">' + (viewer.type === 'docx' ? '整份 Word 的旁注' : '整份文件的文字批注') + '</div>' +
+        '<textarea id="vmNote" class="text" rows="3" placeholder="' + (viewer.type === 'docx' ? '写点说明或摘录…' : '写点文字批注…') + '">' + esc(viewer.marks.note || '') + '</textarea>' +
+        '<button class="btn primary small" data-act="viewer-done" style="margin-top:8px">完成</button></aside>';
     }
 
     $('viewer').innerHTML =
       '<div class="viewer-bar"><button class="icon-btn" data-act="viewer-close">✕</button>' +
       '<div class="grow"><div class="viewer-title">' + esc(f.code || '') + ' · ' + esc(f.name) + '</div>' +
-      '<div class="viewer-sub" id="viewerSub">' + (readonly ? '批注版 · 只读' : (viewer.type === 'docx' ? 'Word 只读' : '批注会先保存在本机')) + '</div></div>' +
-      (readonly ? '' : '<button class="btn primary small" data-act="viewer-upload">' + (viewer.type === 'docx' ? '上传旁注' : '上传批注') + '</button>') + '</div>' +
-      '<div class="viewer-tools">' + tools + '</div>' +
-      '<div class="viewer-stage"><div class="viewer-pages" id="viewerPages"></div></div>' +
-      (readonly ? '' : '<div class="viewer-note"><textarea id="vmNote" class="text" rows="2" placeholder="' +
-        (viewer.type === 'docx' ? '给这份 Word 写旁注…' : '这页/这份文件的文字批注…') + '">' + esc(viewer.marks.note || '') + '</textarea></div>');
+      '<div class="viewer-sub" id="viewerSub"></div></div>' +
+      (readonly ? '' : '<button class="btn primary small" data-act="viewer-upload">' + (viewer.type === 'docx' ? '保存旁注' : '保存副本') + '</button>') +
+      '<button class="icon-btn" data-act="viewer-more" title="更多">⋯</button></div>' +
+      '<div class="viewer-main"><div class="viewer-stage" id="viewerStage"><div class="viewer-pages" id="viewerPages"></div></div>' +
+      side + panel +
+      '<div class="viewer-menu hidden" id="viewerMenu">' +
+      '<button data-act="open-file" data-id="' + esc(f.id) + '">用其他应用打开</button>' +
+      '<button data-act="viewer-detail" data-id="' + esc(f.id) + '">文件信息与替换</button>' +
+      (viewer.marked ? '<button data-act="viewer-switch" data-id="' + esc(f.id) + '" data-to="original">查看原始文件</button>'
+        : (f.marked ? '<button data-act="viewer-switch" data-id="' + esc(f.id) + '" data-to="marked">查看批注副本</button>' : '')) +
+      '</div>' +
+      (viewer.type === 'docx' && editable
+        ? '<div class="docx-sel hidden" id="docxSel"><span id="docxSelText">已选中文字</span>' +
+          '<button data-act="docx-copy">复制</button><button data-act="docx-note">加入旁注</button></div>'
+        : '') +
+      '</div>';
     $('viewer').classList.remove('hidden');
+    refreshAnnotUI();
+  }
+
+  function updateViewerSub() {
+    if (!viewer) return;
+    const el = $('viewerSub');
+    if (!el) return;
+    if (viewer.marked) { el.textContent = '批注版 · 只读 · 上下滑动'; return; }
+    if (viewer.type === 'pdf') el.textContent = '第 ' + viewer.page + ' / ' + viewer.pageCount + ' 页 · 上下滑动';
+    else if (viewer.type === 'image') el.textContent = '图片 · 上下滑动查看';
+    else el.textContent = 'Word · 长按选中文字 · 旁注自动存本机';
+    if (viewer.type !== 'docx') el.textContent += ' · 批注自动存本机';
+  }
+
+  function refreshAnnotUI() {
+    if (!viewer) return;
+    const eye = $('eyeLabel');
+    if (eye) eye.textContent = viewer.showMarks ? '标注' : '已隐藏';
+    let total = 0;
+    Object.keys(viewer.marks.pages).forEach((k) => { total += (viewer.marks.pages[k] || []).length; });
+    const cnt = $('annotCount');
+    if (cnt) cnt.textContent = String(total);
+    $('viewer').classList.toggle('marks-hidden', !viewer.showMarks);
+    $('viewer').classList.toggle('annotating', !!viewer.annotating && !viewer.marked);
+    Array.prototype.forEach.call(document.querySelectorAll('#viewer .vtool[data-tool]'), (b) => {
+      b.classList.toggle('on', b.getAttribute('data-tool') === viewer.tool);
+    });
+    renderAnnotList();
+    updateViewerSub();
+  }
+
+  function renderAnnotList() {
+    const box = $('annotList');
+    if (!box || !viewer) return;
+    const rows = Object.keys(viewer.marks.pages)
+      .map((k) => ({ page: Number(k), n: (viewer.marks.pages[k] || []).length }))
+      .filter((x) => x.n > 0)
+      .sort((a, b) => a.page - b.page);
+    box.innerHTML = rows.length
+      ? rows.map((x) => '<button class="annot-item" data-act="goto-page" data-page="' + x.page + '"><span>第 ' + x.page + ' 页</span><em>' + x.n + ' 处</em></button>').join('')
+      : '<div class="annot-empty">还没有笔迹。选「画笔 / 高亮」后在页面里写。</div>';
+  }
+
+  function toggleViewerPanel(force) {
+    if (!viewer) return;
+    const panel = $('annotPanel');
+    if (!panel) return;
+    const open = typeof force === 'boolean' ? force : panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !open);
+    if (!open && viewer.annotating) { viewer.tool = ''; viewer.annotating = false; }
+    refreshAnnotUI();
+  }
+
+  function toggleViewerMarks() {
+    if (!viewer) return;
+    viewer.showMarks = !viewer.showMarks;
+    if (!viewer.showMarks) { viewer.annotating = false; viewer.tool = ''; }
+    refreshAnnotUI();
+    toast(viewer.showMarks ? '已显示批注' : '已隐藏批注，原件内容不受影响');
+  }
+
+  function setViewerTool(tool) {
+    if (!viewer || viewer.marked) return;
+    viewer.tool = tool;
+    viewer.annotating = !!tool;
+    if (tool && !viewer.showMarks) viewer.showMarks = true;
+    refreshAnnotUI();
+    if (tool) toast(tool === 'pen' ? '画笔：直接在页面上写' : tool === 'high' ? '高亮：划重点' : tool === 'text' ? '文字：点页面输入' : '橡皮：点笔迹删除');
+  }
+
+  function onViewerScroll() {
+    if (!viewer || viewer.type !== 'pdf') return;
+    const stage = $('viewerStage');
+    if (!stage) return;
+    const at = stage.scrollTop + stage.clientHeight * 0.35;
+    let cur = viewer.page;
+    Array.prototype.forEach.call(stage.querySelectorAll('.pdf-page'), (s) => {
+      if (s.offsetTop <= at) cur = Number(s.getAttribute('data-page'));
+    });
+    if (cur !== viewer.page) { viewer.page = cur; updateViewerSub(); }
+  }
+
+  function goToPage(n) {
+    if (!viewer) return;
+    const shell = document.querySelector('#viewerPages .pdf-page[data-page="' + n + '"]');
+    const stage = $('viewerStage');
+    if (!shell || !stage) return;
+    stage.scrollTo({ top: Math.max(0, shell.offsetTop - 12), behavior: 'smooth' });
+    viewer.page = Number(n);
+    updateViewerSub();
   }
 
   async function loadViewer() {
@@ -1002,26 +1144,89 @@
       if (viewer.type === 'image') {
         await loadImageViewer(f, pages);
       } else if (viewer.type === 'pdf') {
-        if (!window.pdfjsLib) throw new Error('PDF 组件没加载');
-        pdfjsLib.GlobalWorkerOptions.workerSrc = 'js/vendor/pdf.worker.min.js';
-        pages.innerHTML = '<div class="viewer-loading">正在打开 PDF…</div>';
-        const res = await fetch(fileUrl(f));
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const buf = await res.arrayBuffer();
-        viewer.pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
-        viewer.pageCount = viewer.pdf.numPages;
-        await renderPdfPage(1);
+        await loadPdfViewer(f, pages);
       } else if (viewer.type === 'docx') {
-        if (!window.mammoth) throw new Error('Word 组件没加载');
-        pages.innerHTML = '<div class="viewer-loading">正在打开 Word…</div>';
-        const res = await fetch(fileUrl(f));
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const buf = await res.arrayBuffer();
-        const out = await mammoth.convertToHtml({ arrayBuffer: buf });
-        pages.innerHTML = '<div class="docx-body">' + out.value + '</div>';
+        await loadDocxViewer(f, pages);
       }
     } catch (e) {
-      pages.innerHTML = '<div class="viewer-error">打不开这个文件：' + esc(e.message) + '</div>';
+      if (pages) pages.innerHTML = '<div class="viewer-error">打不开这个文件：' + esc(e.message) + '</div>';
+    }
+    updateViewerSub();
+  }
+
+  async function loadPdfViewer(f, pages) {
+    if (!window.pdfjsLib) throw new Error('PDF 组件没加载');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'js/vendor/pdf.worker.min.js';
+    pages.innerHTML = '<div class="viewer-loading">正在打开 PDF…</div>';
+    const res = await fetch(fileUrl(f));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const buf = await res.arrayBuffer();
+    viewer.pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+    viewer.pageCount = viewer.pdf.numPages;
+    const first = await viewer.pdf.getPage(1);
+    const vp1 = first.getViewport({ scale: 1 });
+    let html = '';
+    for (let i = 1; i <= viewer.pageCount; i++) {
+      html += '<div class="pdf-page page-wrap" data-page="' + i + '" style="aspect-ratio:' + vp1.width + ' / ' + vp1.height + '">' +
+        '<canvas class="base-canvas"></canvas><canvas class="mark-canvas" data-page="' + i + '"></canvas>' +
+        '<span class="page-no">' + i + '</span></div>';
+    }
+    pages.innerHTML = html;
+    const stage = $('viewerStage');
+    viewer.observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        const shell = entry.target;
+        if (entry.isIntersecting) renderPdfPageAt(Number(shell.getAttribute('data-page')), shell);
+        else unloadPdfPage(shell);
+      });
+    }, { root: stage, rootMargin: '1000px 0px' });
+    Array.prototype.forEach.call(pages.querySelectorAll('.pdf-page'), (s) => viewer.observer.observe(s));
+    viewer.scrollHandler = onViewerScroll;
+    stage.addEventListener('scroll', viewer.scrollHandler, { passive: true });
+    await renderPdfPageAt(1);
+  }
+
+  function unloadPdfPage(shell) {
+    if (!viewer || viewer.drawing || !shell || shell.dataset.rendered !== '1') return;
+    const base = shell.querySelector('.base-canvas');
+    const mark = shell.querySelector('.mark-canvas');
+    if (base) { base.width = 1; base.height = 1; }
+    if (mark) { mark.width = 1; mark.height = 1; }
+    shell.dataset.rendered = '';
+    shell.classList.remove('rendered');
+  }
+
+  async function renderPdfPageAt(n, shell) {
+    if (!viewer || !viewer.pdf) return;
+    shell = shell || document.querySelector('#viewerPages .pdf-page[data-page="' + n + '"]');
+    if (!shell || shell.dataset.rendered === '1' || shell.dataset.rendering === '1') return;
+    shell.dataset.rendering = '1';
+    try {
+      const page = await viewer.pdf.getPage(n);
+      if (!viewer) return;
+      const base = shell.querySelector('.base-canvas');
+      const mark = shell.querySelector('.mark-canvas');
+      if (!base || !mark) return;
+      const vp1 = page.getViewport({ scale: 1 });
+      const avail = Math.max(240, Math.min(820, $('viewerPages').clientWidth || 820));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const scale = (avail / vp1.width) * dpr;
+      const vp = page.getViewport({ scale });
+      base.width = Math.floor(vp.width);
+      base.height = Math.floor(vp.height);
+      base.style.width = '100%';
+      const ctx = base.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, base.width, base.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      if (!viewer) return;
+      mark.width = base.width;
+      mark.height = base.height;
+      shell.dataset.rendered = '1';
+      shell.classList.add('rendered');
+      setupMarkCanvas(mark, n);
+      redrawPageMarks(n);
+    } finally {
+      if (shell) shell.dataset.rendering = '';
     }
   }
 
@@ -1036,17 +1241,19 @@
         try {
           const w = Math.min(img.naturalWidth, 2200);
           const h = Math.round(img.naturalHeight * w / img.naturalWidth);
-          pages.innerHTML = '<div class="page-wrap" id="pageWrap"><canvas id="baseCanvas"></canvas><canvas id="markCanvas"></canvas></div>';
-          const base = $('baseCanvas');
-          const mark = $('markCanvas');
+          pages.innerHTML = '<div class="page-wrap image-page" data-page="1">' +
+            '<canvas class="base-canvas"></canvas><canvas class="mark-canvas" data-page="1"></canvas></div>';
+          const base = pages.querySelector('.base-canvas');
+          const mark = pages.querySelector('.mark-canvas');
           base.width = w; base.height = h;
           base.style.width = '100%';
           const ctx = base.getContext('2d');
           ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
           mark.width = w; mark.height = h;
-          setupMarkCanvas(mark);
-          redrawMarks();
+          viewer.page = 1; viewer.pageCount = 1;
+          setupMarkCanvas(mark, 1);
+          redrawPageMarks(1);
           URL.revokeObjectURL(objUrl);
           resolve();
         } catch (e) { reject(e); }
@@ -1056,71 +1263,58 @@
     });
   }
 
-  async function renderPdfPage(n) {
-    if (!viewer || !viewer.pdf) return;
-    const pages = $('viewerPages');
-    const page = await viewer.pdf.getPage(n);
-    const vp1 = page.getViewport({ scale: 1 });
-    const avail = Math.max(240, pages.clientWidth - 20);
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const scale = (avail / vp1.width) * dpr;
-    const vp = page.getViewport({ scale });
-    pages.innerHTML = '<div class="page-wrap" id="pageWrap"><canvas id="baseCanvas"></canvas><canvas id="markCanvas"></canvas></div>';
-    const base = $('baseCanvas');
-    const mark = $('markCanvas');
-    base.width = Math.floor(vp.width);
-    base.height = Math.floor(vp.height);
-    base.style.width = '100%';
-    const ctx = base.getContext('2d');
-    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, base.width, base.height);
-    await page.render({ canvasContext: ctx, viewport: vp }).promise;
-    mark.width = base.width;
-    mark.height = base.height;
-    viewer.page = n;
-    viewer.pageCount = viewer.pdf.numPages;
-    const label = $('pageLabel');
-    if (label) label.textContent = n + ' / ' + viewer.pageCount;
-    setupMarkCanvas(mark);
-    redrawMarks();
-    if (pages.parentElement) pages.parentElement.scrollTop = 0;
+  async function loadDocxViewer(f, pages) {
+    if (!window.mammoth) throw new Error('Word 组件没加载');
+    pages.innerHTML = '<div class="viewer-loading">正在打开 Word…</div>';
+    const res = await fetch(fileUrl(f));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const buf = await res.arrayBuffer();
+    const out = await mammoth.convertToHtml({ arrayBuffer: buf });
+    pages.innerHTML = '<div class="docx-body">' + out.value + '</div>';
+    viewer.page = 1; viewer.pageCount = 1;
+    viewer.selectionHandler = onDocxSelection;
+    document.addEventListener('selectionchange', viewer.selectionHandler);
   }
 
-  function setupMarkCanvas(mark) {
+  function setupMarkCanvas(mark, page) {
     if (!mark) return;
-    if (viewer && viewer.marked) { mark.style.touchAction = 'auto'; mark.style.pointerEvents = 'none'; return; }
-    mark.style.touchAction = 'none';
+    if (viewer && viewer.marked) { mark.style.pointerEvents = 'none'; return; }
     mark.onpointerdown = function (e) {
-      if (!viewer) return;
+      if (!viewer || !viewer.annotating) return;
+      viewer.page = page;
+      viewer.lastEditPage = page;
       const p = eventPoint(e, mark);
       if (viewer.tool === 'text') {
         const t = (prompt('写点什么？') || '').trim();
         if (!t) return;
-        viewerPageMarks().push({ type: 'text', x: p[0], y: p[1], text: t, size: 0.04, color: '#1d2a24' });
-        redrawMarks(); saveViewerMarks();
+        marksForPage(page).push({ type: 'text', x: p[0], y: p[1], text: t, size: 0.04, color: '#1d2a24' });
+        redrawPageMarks(page); saveViewerMarks();
+        e.preventDefault();
         return;
       }
       if (viewer.tool === 'erase') {
-        eraseAt(p[0], p[1], mark.width, mark.height);
+        eraseAt(page, p[0], p[1], mark.width, mark.height);
+        e.preventDefault();
         return;
       }
       const o = viewer.tool === 'high'
         ? { type: 'high', color: '#f0b429', width: 0.022, points: [p] }
         : { type: 'pen', color: '#c0483c', width: 0.0035, points: [p] };
-      viewer.drawing = o;
-      viewerPageMarks().push(o);
+      viewer.drawing = { obj: o, page, canvas: mark };
+      marksForPage(page).push(o);
       try { mark.setPointerCapture(e.pointerId); } catch (err) {}
-      redrawMarks();
+      redrawPageMarks(page);
       e.preventDefault();
     };
     mark.onpointermove = function (e) {
-      if (!viewer || !viewer.drawing) return;
-      const p = eventPoint(e, mark);
-      const pts = viewer.drawing.points;
+      if (!viewer || !viewer.drawing || !viewer.drawing.canvas) return;
+      const p = eventPoint(e, viewer.drawing.canvas);
+      const pts = viewer.drawing.obj.points;
       const last = pts[pts.length - 1];
       if (Math.abs(p[0] - last[0]) < 0.0005 && Math.abs(p[1] - last[1]) < 0.0005) return;
       pts.push(p);
-      const ctx = mark.getContext('2d');
-      drawSegment(ctx, mark.width, mark.height, viewer.drawing, last, p);
+      const cv = viewer.drawing.canvas;
+      drawSegment(cv.getContext('2d'), cv.width, cv.height, viewer.drawing.obj, last, p);
       e.preventDefault();
     };
     mark.onpointerup = function (e) {
@@ -1169,23 +1363,16 @@
     if (pts.length === 1) drawSegment(ctx, w, h, o, pts[0], pts[0]);
   }
 
-  function redrawMarks() {
-    const mark = $('markCanvas');
-    if (!mark || !viewer) return;
-    const ctx = mark.getContext('2d');
-    ctx.clearRect(0, 0, mark.width, mark.height);
-    viewerPageMarks().forEach((o) => drawMarkObj(ctx, mark.width, mark.height, o));
-  }
-
-  function eraseAt(x, y, w, h) {
-    const objs = viewerPageMarks();
+  function eraseAt(page, x, y, w, h) {
+    const objs = marksForPage(page);
     for (let i = objs.length - 1; i >= 0; i--) {
       if (hitObject(objs[i], x, y, w, h)) {
         objs.splice(i, 1);
-        redrawMarks(); saveViewerMarks();
+        redrawPageMarks(page); saveViewerMarks();
         return;
       }
     }
+    toast('这里没有可擦的笔迹');
   }
 
   function hitObject(o, x, y, w, h) {
@@ -1217,23 +1404,121 @@
     const noteEl = $('vmNote');
     const note = noteEl ? noteEl.value : (viewer.marks.note || '');
     viewer.marks.note = note;
-    db.fileMarks[viewer.fileId] = { pages: viewer.marks.pages, note, updatedAt: new Date().toISOString() };
+    const copy = {};
+    Object.keys(viewer.marks.pages).forEach((k) => {
+      if ((viewer.marks.pages[k] || []).length) copy[k] = viewer.marks.pages[k];
+    });
+    if (note.trim() || Object.keys(copy).length) {
+      db.fileMarks[viewer.fileId] = { pages: copy, note, updatedAt: new Date().toISOString() };
+    } else {
+      delete db.fileMarks[viewer.fileId];
+    }
     save();
+    refreshAnnotUI();
+  }
+
+  function undoViewerMarks() {
+    if (!viewer || viewer.marked) return;
+    const p = viewer.lastEditPage || viewer.page;
+    const arr = viewer.marks.pages[String(p)] || [];
+    if (!arr.length) { toast('第 ' + p + ' 页没有可撤销的批注'); return; }
+    arr.pop();
+    redrawPageMarks(p);
+    saveViewerMarks();
+    toast('已撤销第 ' + p + ' 页的最后一处批注');
+  }
+
+  function clearViewerPage() {
+    if (!viewer || viewer.marked) return;
+    const p = viewer.page;
+    if (!confirm('清空第 ' + p + ' 页的批注？原件内容不会动。')) return;
+    viewer.marks.pages[String(p)] = [];
+    redrawPageMarks(p);
+    saveViewerMarks();
+    toast('已清空本页批注');
+  }
+
+  function clearViewerAll() {
+    if (!viewer || viewer.marked) return;
+    if (!confirm('清空整份文件的手写批注？文字批注和原件都会保留。')) return;
+    viewer.marks.pages = {};
+    redrawMarks();
+    saveViewerMarks();
+    toast('已清空全部手写批注');
+  }
+
+  function onDocxSelection() {
+    if (!viewer || viewer.type !== 'docx') return;
+    const bar = $('docxSel');
+    if (!bar) return;
+    const sel = window.getSelection();
+    const text = sel ? String(sel.toString() || '').trim() : '';
+    let inside = false;
+    try {
+      const node = sel && sel.anchorNode;
+      const el = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+      inside = !!(el && el.closest && el.closest('.docx-body'));
+    } catch (e) {}
+    if (text && inside) {
+      viewer.selectionText = text;
+      const label = $('docxSelText');
+      if (label) label.textContent = text.length > 36 ? text.slice(0, 36) + '…' : text;
+      bar.classList.remove('hidden');
+    } else if (!text) {
+      bar.classList.add('hidden');
+    }
+  }
+
+  function copyDocxSelection() {
+    const text = viewer && viewer.selectionText;
+    if (!text) { toast('先长按正文选中文字'); return; }
+    const done = () => toast('已复制选中文字');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopyText(text, done));
+    } else fallbackCopyText(text, done);
+  }
+
+  function fallbackCopyText(text, done) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      done();
+    } catch (e) { toast('复制失败，请长按系统菜单复制'); }
+  }
+
+  function addDocxSelectionToNote() {
+    const text = viewer && viewer.selectionText;
+    if (!text) { toast('先长按正文选中文字'); return; }
+    const bar = $('docxSel');
+    if (bar) bar.classList.add('hidden');
+    toggleViewerPanel(true);
+    const ta = $('vmNote');
+    if (!ta) return;
+    const quoted = '「' + text + '」';
+    ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + quoted;
+    saveViewerMarks();
+    toast('已加入旁注，自动存在本机');
   }
 
   function vtool(tool) {
-    if (!viewer) return;
-    viewer.tool = tool;
-    Array.prototype.forEach.call(document.querySelectorAll('#viewer .vtool[data-tool]'), (b) => {
-      b.classList.toggle('on', b.getAttribute('data-tool') === tool);
-    });
+    setViewerTool(tool);
   }
 
   function closeViewer() {
     saveViewerMarks();
+    const v = viewer;
+    const stage = $('viewerStage');
+    if (v && v.observer) { try { v.observer.disconnect(); } catch (e) {} }
+    if (v && v.scrollHandler && stage) { try { stage.removeEventListener('scroll', v.scrollHandler); } catch (e) {} }
+    if (v && v.selectionHandler) { try { document.removeEventListener('selectionchange', v.selectionHandler); } catch (e) {} }
     const el = $('viewer');
     if (el) { el.classList.add('hidden'); el.innerHTML = ''; }
-    if (viewer && viewer.pdf) { try { viewer.pdf.destroy(); } catch (e) {} }
+    if (v && v.pdf) { try { v.pdf.destroy(); } catch (e) {} }
     viewer = null;
   }
 
@@ -1246,14 +1531,11 @@
       try {
         const r = await QB.api('/files/' + f.id, { method: 'PATCH', body: { note } });
         if (r && r.file) replaceCacheFile(r.file);
-        toast('旁注已上传');
-        closeViewer();
-        renderFiles();
-        if (r && r.file) showUpdatedFileDetail(r.file);
-      } catch (e) { toast('上传旁注失败：' + e.message); }
+        toast('旁注已保存到资料库');
+      } catch (e) { toast('保存旁注失败：' + e.message); }
       return;
     }
-    toast('正在生成批注版…');
+    toast('正在生成批注副本…');
     try {
       let blob, ext;
       if (viewer.type === 'pdf') { blob = await buildAnnotatedPdf(); ext = '.pdf'; }
@@ -1261,13 +1543,14 @@
       const data = await blobToBase64(blob);
       const name = f.name.replace(/\.(pdf|png|jpg|jpeg|webp|gif)$/i, '') + '-批注' + ext;
       const r = await QB.api('/files/' + f.id + '/marks', { method: 'POST', body: { data, name, ext, note } });
-      if (r && r.file) replaceCacheFile(r.file);
-      toast('批注版已上传，原件保留');
-      closeViewer();
+      if (r && r.file) {
+        replaceCacheFile(r.file);
+        viewer.file = r.file;
+      }
+      toast('副本已保存到资料库，原件未动');
       renderFiles();
-      if (r && r.file) showUpdatedFileDetail(r.file);
     } catch (e) {
-      toast('上传批注失败：' + e.message);
+      toast('保存副本失败：' + e.message);
     }
   }
 
@@ -1292,14 +1575,13 @@
   }
 
   async function buildAnnotatedImage() {
-    const base = $('baseCanvas');
-    const mark = $('markCanvas');
+    const base = document.querySelector('#viewerPages .base-canvas');
     const c = document.createElement('canvas');
     c.width = base.width; c.height = base.height;
     const ctx = c.getContext('2d');
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
     ctx.drawImage(base, 0, 0);
-    ctx.drawImage(mark, 0, 0);
+    (viewer.marks.pages['1'] || []).forEach((o) => drawMarkObj(ctx, c.width, c.height, o));
     return new Promise((resolve) => c.toBlob((b) => resolve(b), 'image/jpeg', 0.88));
   }
 
@@ -1551,6 +1833,8 @@
 
   // ── 事件 ─────────────────────────────────────────────────
   document.addEventListener('click', function (e) {
+    const vm = $('viewerMenu');
+    if (vm && !vm.classList.contains('hidden') && !e.target.closest('#viewerMenu') && !e.target.closest('[data-act="viewer-more"]')) vm.classList.add('hidden');
     const tabBtn = e.target.closest('#tabs button');
     if (tabBtn) {
       if (db.session) { save(); db.session = null; }
@@ -1637,6 +1921,12 @@
       renderFiles();
       return;
     }
+    if (act === 'file-view') {
+      const id = b.getAttribute('data-id');
+      if (modal && !modal.classList.contains('hidden')) closeModal();
+      openViewer(id);
+      return;
+    }
     if (act === 'file-detail') { openFileDetail(b.getAttribute('data-id')); return; }
     if (act === 'save-local-edit') {
       const id = b.getAttribute('data-id');
@@ -1676,7 +1966,7 @@
     }
     if (act === 'open-file') {
       const f = db.filesCache.find((x) => x.id === b.getAttribute('data-id'));
-      if (f) openExternalFile(f);
+      if (f) { if (viewer) closeViewer(); openExternalFile(f); }
       return;
     }
     if (act === 'view-file') { openViewer(b.getAttribute('data-id')); return; }
@@ -1687,30 +1977,38 @@
       return;
     }
     if (act === 'viewer-close') { closeViewer(); return; }
+    if (act === 'viewer-panel') { toggleViewerPanel(); return; }
+    if (act === 'viewer-eye') { toggleViewerMarks(); return; }
     if (act === 'vtool') { vtool(b.getAttribute('data-tool')); return; }
-    if (act === 'viewer-undo') {
-      if (viewer) { viewerPageMarks().pop(); redrawMarks(); saveViewerMarks(); }
+    if (act === 'viewer-undo') { undoViewerMarks(); return; }
+    if (act === 'viewer-clear') { clearViewerPage(); return; }
+    if (act === 'viewer-clear-all') { clearViewerAll(); return; }
+    if (act === 'viewer-done') {
+      if (viewer) { viewer.annotating = false; viewer.tool = ''; }
+      refreshAnnotUI();
       return;
     }
-    if (act === 'viewer-clear') {
-      if (viewer && confirm('清空本页的标注？')) {
-        viewer.marks.pages[String(viewer.page)] = [];
-        redrawMarks(); saveViewerMarks();
-      }
+    if (act === 'viewer-more') {
+      const menu = $('viewerMenu');
+      if (menu) menu.classList.toggle('hidden');
       return;
     }
-    if (act === 'page-prev' && viewer && viewer.page > 1) {
-      saveViewerMarks();
-      viewer.page--;
-      renderPdfPage(viewer.page);
+    if (act === 'viewer-detail') {
+      const id = b.getAttribute('data-id');
+      closeViewer();
+      openFileDetail(id);
       return;
     }
-    if (act === 'page-next' && viewer && viewer.pdf && viewer.page < viewer.pdf.numPages) {
-      saveViewerMarks();
-      viewer.page++;
-      renderPdfPage(viewer.page);
+    if (act === 'viewer-switch') {
+      const id = b.getAttribute('data-id');
+      const toMarked = b.getAttribute('data-to') === 'marked';
+      closeViewer();
+      openViewer(id, { marked: toMarked });
       return;
     }
+    if (act === 'goto-page') { goToPage(Number(b.getAttribute('data-page'))); return; }
+    if (act === 'docx-copy') { copyDocxSelection(); return; }
+    if (act === 'docx-note') { addDocxSelectionToNote(); return; }
     if (act === 'viewer-upload') { uploadViewerMarks(); return; }
     if (act === 'delete-file') {
       const id = b.getAttribute('data-id');
