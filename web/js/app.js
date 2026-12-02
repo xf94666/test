@@ -878,9 +878,62 @@
     };
   }
 
+  // 上传前压缩图片：只处理照片/截图，PDF 与 docx 本身已是压缩容器，不动
+  async function compressImageForUpload(file) {
+    const info = { file, before: file ? file.size : 0, after: file ? file.size : 0, changed: false };
+    if (!file || !file.type || !/^image\//.test(file.type)) return info;
+    if (/^image\/(gif|svg\+xml)$/.test(file.type)) return info;
+    if (file.size <= 700 * 1024) return info;
+    try {
+      const bitmap = await new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片解码失败')); };
+        img.src = url;
+      });
+      const maxSide = 2000;
+      const scale = Math.min(1, maxSide / Math.max(bitmap.naturalWidth, bitmap.naturalHeight));
+      const w = Math.max(1, Math.round(bitmap.naturalWidth * scale));
+      const h = Math.max(1, Math.round(bitmap.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      let quality = 0.85;
+      let blob = null;
+      for (let i = 0; i < 3; i++) {
+        blob = await new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', quality));
+        if (!blob) break;
+        if (blob.size <= 1.2 * 1024 * 1024 || quality <= 0.62) break;
+        quality -= 0.1;
+      }
+      if (!blob) return info;
+      if (blob.size >= file.size * 0.92 && scale === 1 && file.type === 'image/jpeg') return info;
+      const base = file.name.replace(/\.(png|jpg|jpeg|webp|bmp|heic|heif)$/i, '') || '图片';
+      const out = new File([blob], base + '.jpg', { type: 'image/jpeg', lastModified: Date.now() });
+      info.file = out;
+      info.after = out.size;
+      info.changed = out.size < file.size;
+      return info.changed ? info : { file, before: file.size, after: file.size, changed: false };
+    } catch (e) {
+      return info;
+    }
+  }
+
   async function uploadFile(file, replaceId, presetCategory, deferSync) {
     if (!file) return false;
-    if (file.size > 25 * 1024 * 1024) { toast(file.name + ' 超过 25MB'); return false; }
+    let f = file;
+    let savedMsg = '';
+    try {
+      const c = await compressImageForUpload(file);
+      if (c.changed) {
+        f = c.file;
+        savedMsg = ' · 已压缩 ' + fmtSize(c.before) + ' → ' + fmtSize(c.after);
+      }
+    } catch (e) {}
+    if (f.size > 25 * 1024 * 1024) { toast(f.name + ' 超过 25MB'); return false; }
     let cat = presetCategory || '待分类';
     if (!replaceId && !presetCategory) {
       const input = prompt('放到哪个分类？（期末试卷 / 模拟卷 / 复习资料 / 自定义）', '待分类');
@@ -889,8 +942,8 @@
     }
     toast('正在上传…');
     try {
-      const data = await fileToBase64(file);
-      const body = { name: file.name, data, category: cat, userId: 'u1', visibility: 'public' };
+      const data = await fileToBase64(f);
+      const body = { name: f.name, data, category: cat, userId: 'u1', visibility: 'public' };
       if (replaceId) {
         body.id = replaceId;
         const old = db.filesCache.find((f) => f.id === replaceId);
@@ -903,7 +956,7 @@
         delete db.fileEdits[r.file.id];
         save();
       }
-      toast(replaceId ? '已替换，版本 +1' : '上传成功');
+      toast((replaceId ? '已替换，版本 +1' : '上传成功') + savedMsg);
       replaceFileId = null;
       closeModal();
       if (!deferSync) {
