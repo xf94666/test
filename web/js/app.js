@@ -19,6 +19,7 @@
   let updateQuiet = true;
   let fileQuery = '';
   let fileCategory = '';
+  let fileTrashMode = false;
   let replaceFileId = null;
   let viewer = null;        // 内置查看器状态
 
@@ -56,6 +57,7 @@
     if (!d.fileEdits || typeof d.fileEdits !== 'object') d.fileEdits = {};
     if (!d.fileMarks || typeof d.fileMarks !== 'object') d.fileMarks = {};
     if (!Array.isArray(d.filesCache)) d.filesCache = [];
+    if (!Array.isArray(d.trashCache)) d.trashCache = [];
     if (!d.settings || typeof d.settings !== 'object') d.settings = {};
     if (typeof d.settings.goal !== 'number') d.settings.goal = 20;
     if (d.session && !Array.isArray(d.session.ids)) d.session = null;
@@ -744,8 +746,12 @@
 
   async function syncFiles(quiet) {
     try {
-      const r = await QB.api('/files');
-      db.filesCache = (r && r.files) || [];
+      const [active, trash] = await Promise.all([
+        QB.api('/files'),
+        QB.api('/files?trash=1'),
+      ]);
+      db.filesCache = (active && active.files) || [];
+      db.trashCache = (trash && trash.files) || [];
       save();
       if (tab === 'files') renderFiles();
       return true;
@@ -756,6 +762,7 @@
   }
 
   function renderFiles() {
+    if (fileTrashMode) { renderTrash(); return; }
     const cats = fileCategories();
     const q = fileQuery.trim().toLowerCase();
     let list = db.filesCache.map(fileView);
@@ -765,8 +772,12 @@
         .join(' ').toLowerCase().includes(q));
     }
 
+    const trashN = db.trashCache.length;
     let html = '<div class="top"><h1>资料库<span class="sub">' + db.filesCache.length + ' 个文件</span></h1>' +
-      '<button class="icon-btn" data-act="upload-file" title="上传">＋</button></div>' +
+      '<div class="actions">' +
+      (trashN ? '<button class="btn ghost small" data-act="open-trash">垃圾站 ' + trashN + '</button>' : '') +
+      '<button class="icon-btn" data-act="sync-files" title="刷新">↻</button>' +
+      '<button class="icon-btn" data-act="upload-file" title="上传">＋</button></div></div>' +
       '<div class="file-search"><input id="fileSearch" class="text" placeholder="搜文件名、编号、分类、知识点" value="' + esc(fileQuery) + '"></div>' +
       '<div class="chip-row"><button class="chip' + (fileCategory ? '' : ' on') + '" data-act="file-cat" data-cat="">全部</button>';
     cats.forEach((c) => {
@@ -796,6 +807,32 @@
     view.innerHTML = html;
   }
 
+  function renderTrash() {
+    const list = db.trashCache;
+    let html = '<div class="top"><h1>垃圾站<span class="sub">' + list.length + ' 个文件</span></h1>' +
+      '<button class="btn ghost small" data-act="close-trash">返回资料</button></div>' +
+      '<div class="hint" style="margin:0 0 12px">删除的文件先放这里，不占资料库列表，也不会立刻删原件。确认不要了再「彻底删除」。</div>';
+    if (!list.length) {
+      html += '<div class="empty"><h2>垃圾站是空的</h2><p>删除文件后会先出现在这里，可以还原。</p></div>';
+      view.innerHTML = html;
+      return;
+    }
+    html += '<div class="file-list">';
+    list.forEach((f) => {
+      html += '<div class="file-card trash-card">' +
+        '<div class="file-code">' + esc(f.code || '') + '</div>' +
+        '<div class="grow"><div class="file-name">' + esc(f.name) + '</div>' +
+        '<div class="file-meta">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · ' + esc(f.category || '未分类') +
+        ' · 删除于 ' + fmtDate(f.trashedAt) + '</div>' +
+        '<div class="actions" style="margin-top:8px">' +
+        '<button class="btn small" data-act="restore-file" data-id="' + f.id + '">还原</button>' +
+        '<button class="btn ghost danger small" data-act="purge-file" data-id="' + f.id + '">彻底删除</button>' +
+        '</div></div></div>';
+    });
+    html += '</div>';
+    view.innerHTML = html;
+  }
+
   function openFileDetail(id) {
     const raw = db.filesCache.find((f) => f.id === id);
     if (!raw) return;
@@ -814,14 +851,15 @@
       '<button class="btn primary" data-act="view-file" data-id="' + f.id + '">查看 / 批注</button>' +
       (f.marked ? '<button class="btn" data-act="open-marked" data-id="' + f.id + '">查看批注版</button>' : '') +
       '<button class="btn ghost" data-act="open-file" data-id="' + f.id + '">外部打开</button>' +
-      '<button class="btn ghost" data-act="replace-file" data-id="' + f.id + '">替换文件</button>' +
-      '<button class="btn ghost danger" data-act="delete-file" data-id="' + f.id + '">删除</button></div>' +
-      '<div class="edit-box"><div class="label">本地编辑（先存在本机，点上传才写回服务器）</div>' +
+      '<button class="btn ghost small" data-act="replace-file" data-id="' + f.id + '">替换文件</button>' +
+      '<button class="btn ghost danger small" data-act="delete-file" data-id="' + f.id + '">移入垃圾站</button></div>' +
+      '<details class="edit-box"><summary>改名称 / 分类 / 备注</summary>' +
+      '<div class="label" style="margin-top:8px">改完先存在本机，点「上传修改」才写回服务器</div>' +
       '<input class="text" id="feName" value="' + esc(f.name) + '" placeholder="文件名">' +
       '<input class="text" id="feCat" value="' + esc(f.category || '') + '" placeholder="分类">' +
       '<textarea class="text" id="feNote" rows="3" placeholder="备注 / 修订说明">' + esc(f.note || '') + '</textarea>' +
       '<div class="actions"><button class="btn" data-act="save-local-edit" data-id="' + f.id + '">只保存到本机</button>' +
-      '<button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">上传修改</button></div></div>');
+      '<button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">上传修改</button></div></details>');
   }
 
   function readFileEditForm() {
@@ -832,13 +870,13 @@
     };
   }
 
-  async function uploadFile(file, replaceId) {
-    if (!file) return;
-    if (file.size > 25 * 1024 * 1024) { toast('文件超过 25MB'); return; }
-    let cat = '待分类';
-    if (!replaceId) {
+  async function uploadFile(file, replaceId, presetCategory, deferSync) {
+    if (!file) return false;
+    if (file.size > 25 * 1024 * 1024) { toast(file.name + ' 超过 25MB'); return false; }
+    let cat = presetCategory || '待分类';
+    if (!replaceId && !presetCategory) {
       const input = prompt('放到哪个分类？（期末试卷 / 模拟卷 / 复习资料 / 自定义）', '待分类');
-      if (input == null) return;
+      if (input == null) return false;
       cat = input.trim() || '待分类';
     }
     toast('正在上传…');
@@ -860,9 +898,14 @@
       toast(replaceId ? '已替换，版本 +1' : '上传成功');
       replaceFileId = null;
       closeModal();
-      syncFiles(true);
+      if (!deferSync) {
+        await syncFiles(true);
+        if (tab === 'files') renderFiles();
+      }
+      return true;
     } catch (e) {
       toast('上传失败：' + e.message);
+      return false;
     }
   }
 
@@ -1500,7 +1543,7 @@
       pendingBank = null;
       closeModal();
       toast('已入库，可以开始刷了');
-      showTab('home');
+      showTab('files');
     } catch (e) {
       toast('入库失败：' + e.message);
     }
@@ -1580,6 +1623,13 @@
       replaceFileId = null;
       const input = $('fileAny');
       if (input) input.click();
+      return;
+    }
+    if (act === 'sync-files') {
+      (async () => {
+        const ok = await syncFiles(false);
+        if (ok) toast('资料库已刷新');
+      })();
       return;
     }
     if (act === 'file-cat') {
@@ -1664,17 +1714,62 @@
     if (act === 'viewer-upload') { uploadViewerMarks(); return; }
     if (act === 'delete-file') {
       const id = b.getAttribute('data-id');
-      if (!confirm('删除这个文件？服务器上的原件也会删掉。')) return;
+      if (!confirm('移入垃圾站？原件会保留，之后可以还原。')) return;
       (async () => {
         try {
-          await QB.api('/files/' + id, { method: 'DELETE' });
-          db.filesCache = db.filesCache.filter((f) => f.id !== id);
+          const r = await QB.api('/files/' + id, { method: 'DELETE' });
+          const f = db.filesCache.find((x) => x.id === id);
+          db.filesCache = db.filesCache.filter((x) => x.id !== id);
+          if (f && r && r.ok) db.trashCache.unshift(Object.assign({}, f, { trashed: true, trashedAt: new Date().toISOString() }));
           delete db.fileEdits[id];
           save();
-          toast('已删除');
+          toast('已移入垃圾站');
           closeModal();
           renderFiles();
-        } catch (err) { toast('删除失败：' + err.message); }
+        } catch (err) { toast('移入垃圾站失败：' + err.message); }
+      })();
+      return;
+    }
+    if (act === 'open-trash') {
+      fileTrashMode = true;
+      renderFiles();
+      return;
+    }
+    if (act === 'close-trash') {
+      fileTrashMode = false;
+      renderFiles();
+      return;
+    }
+    if (act === 'restore-file') {
+      const id = b.getAttribute('data-id');
+      (async () => {
+        try {
+          const r = await QB.api('/files/' + id + '/restore', { method: 'POST' });
+          if (r && r.file) {
+            db.trashCache = db.trashCache.filter((x) => x.id !== id);
+            db.filesCache.push(r.file);
+            db.filesCache.sort((a, b) => (a.no || 0) - (b.no || 0));
+            save();
+            toast('已还原到资料库');
+            if (!db.trashCache.length) fileTrashMode = false;
+            renderFiles();
+          }
+        } catch (err) { toast('还原失败：' + err.message); }
+      })();
+      return;
+    }
+    if (act === 'purge-file') {
+      const id = b.getAttribute('data-id');
+      if (!confirm('彻底删除？这会真删掉服务器上的原件和批注版，不能恢复。')) return;
+      (async () => {
+        try {
+          await QB.api('/files/' + id + '/purge', { method: 'DELETE' });
+          db.trashCache = db.trashCache.filter((x) => x.id !== id);
+          save();
+          toast(db.trashCache.length ? '已彻底删除' : '垃圾站已空，已返回资料库');
+          if (!db.trashCache.length) fileTrashMode = false;
+          renderFiles();
+        } catch (err) { toast('彻底删除失败：' + err.message); }
       })();
       return;
     }
@@ -1810,7 +1905,7 @@
       db = load();
       pendingBank = null;
       toast('已清空');
-      showTab('home');
+      showTab('files');
       return;
     }
   });
@@ -1841,17 +1936,36 @@
   });
 
   const anyInput = $('fileAny');
-  if (anyInput) anyInput.addEventListener('change', function () {
-    const f = this.files && this.files[0];
+  if (anyInput) anyInput.addEventListener('change', async function () {
+    const files = Array.from(this.files || []);
     const target = replaceFileId;
     this.value = '';
     replaceFileId = null;
-    if (f) uploadFile(f, target || undefined);
+    if (!files.length) return;
+    if (target) { uploadFile(files[0], target); return; }
+    let cat = null;
+    if (files.length > 1) {
+      const input = prompt('这批 ' + files.length + ' 个文件放到哪个分类？（期末试卷 / 模拟卷 / 复习资料 / 自定义）', '待分类');
+      if (input == null) return;
+      cat = input.trim() || '待分类';
+    }
+    let done = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (files.length > 1) toast('正在上传 ' + (i + 1) + ' / ' + files.length + '：' + f.name);
+      const ok = await uploadFile(f, undefined, cat, files.length > 1);
+      if (ok) done++;
+    }
+    if (files.length > 1) {
+      await syncFiles(true);
+      if (tab === 'files') renderFiles();
+      toast(done === files.length ? '已上传 ' + done + ' 个文件' : '上传完成 ' + done + ' / ' + files.length + '，失败的已提示');
+    }
   });
 
   // 启动
   function init() {
-    showTab('home');
+    showTab('files');
     try {
       if (QB.hasNative() && window.Native.ready) Native.ready();
     } catch (e) {}
