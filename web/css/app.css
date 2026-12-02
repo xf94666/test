@@ -491,6 +491,10 @@ textarea.text:focus { border-color: var(--green); }
 }
 .auth-switch button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 4px rgba(0,0,0,.07); }
 .auth-lead { color: var(--muted); font-size: 12px; line-height: 1.6; margin: -4px 0 12px; }
+.auth-alert {
+  color: #9a3d25; background: #fbefe9; border: 1px solid #f1d8cc;
+  border-radius: 10px; padding: 9px 11px; font-size: 12px; line-height: 1.5; margin: 4px 0 12px;
+}
 .auth-label { display: block; color: var(--muted); font-size: 12px; margin: 10px 0 6px; }
 .auth-label .text { margin-top: 6px; }
 .auth-input { height: 46px; font-size: 15px; }

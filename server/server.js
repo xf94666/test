@@ -17,6 +17,32 @@ const WEB = path.join(ROOT, 'web');
 const DATA = process.env.QUIZBOOK_DATA ? path.resolve(process.env.QUIZBOOK_DATA) : path.join(ROOT, 'data');
 const PORT = Number(process.env.QUIZBOOK_PORT || 8730);
 const MAX_BODY = 40 * 1024 * 1024;
+const AUTH_WINDOW = 10 * 60 * 1000;
+const AUTH_MAX_FAILS = 15;
+const authFails = new Map();
+
+function authIp(req) {
+  return String(req.socket.remoteAddress || 'unknown');
+}
+
+function authBlocked(req) {
+  const rec = authFails.get(authIp(req));
+  if (!rec) return false;
+  if (rec.reset < Date.now()) { authFails.delete(authIp(req)); return false; }
+  return rec.count >= AUTH_MAX_FAILS;
+}
+
+function noteAuthFail(req) {
+  const ip = authIp(req);
+  const now = Date.now();
+  const rec = authFails.get(ip);
+  if (!rec || rec.reset < now) authFails.set(ip, { count: 1, reset: now + AUTH_WINDOW });
+  else rec.count += 1;
+}
+
+function noteAuthOk(req) {
+  authFails.delete(authIp(req));
+}
 
 ensureDir(DATA);
 
@@ -68,17 +94,27 @@ async function api(req, res, pathname, query) {
   }
 
   if (pathname === '/api/v1/auth/register' && req.method === 'POST') {
+    if (authBlocked(req)) return json(res, 429, { ok: false, error: '尝试次数太多，请 10 分钟后再试' });
     let body;
     try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
-    try { return json(res, 200, { ok: true, ...register(DATA, body || {}) }); }
-    catch (e) { return json(res, e.status || 400, { ok: false, error: String(e.message || e) }); }
+    try {
+      const r = register(DATA, body || {});
+      noteAuthOk(req);
+      return json(res, 200, { ok: true, ...r });
+    }
+    catch (e) { noteAuthFail(req); return json(res, e.status || 400, { ok: false, error: String(e.message || e) }); }
   }
 
   if (pathname === '/api/v1/auth/login' && req.method === 'POST') {
+    if (authBlocked(req)) return json(res, 429, { ok: false, error: '尝试次数太多，请 10 分钟后再试' });
     let body;
     try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
-    try { return json(res, 200, { ok: true, ...login(DATA, body || {}) }); }
-    catch (e) { return json(res, e.status || 401, { ok: false, error: String(e.message || e) }); }
+    try {
+      const r = login(DATA, body || {});
+      noteAuthOk(req);
+      return json(res, 200, { ok: true, ...r });
+    }
+    catch (e) { noteAuthFail(req); return json(res, e.status || 401, { ok: false, error: String(e.message || e) }); }
   }
 
   const authToken = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '') || query.get('token') || '';

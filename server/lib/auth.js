@@ -62,17 +62,32 @@ function emptyAccounts() {
   return { schema: 1, groups: [{ id: GROUP_ID, name: GROUP_NAME }], users: [] };
 }
 
+function dataError(message) {
+  const e = new Error(message);
+  e.status = 500;
+  return e;
+}
+
 function readAccounts(dataDir) {
+  let raw;
   try {
-    const a = JSON.parse(fs.readFileSync(accountsPath(dataDir), 'utf8'));
-    if (!a || !Array.isArray(a.users)) throw new Error('bad accounts');
-    if (!Array.isArray(a.groups) || !a.groups.length) a.groups = [{ id: GROUP_ID, name: GROUP_NAME }];
-    return a;
-  } catch (e) { return emptyAccounts(); }
+    raw = fs.readFileSync(accountsPath(dataDir), 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return emptyAccounts();
+    throw dataError('账号数据读取失败，请检查 data/accounts.json');
+  }
+  let a;
+  try { a = JSON.parse(raw); } catch (e) { throw dataError('账号数据已损坏，未自动覆盖，请检查 data/accounts.json'); }
+  if (!a || !Array.isArray(a.users)) throw dataError('账号数据格式不正确，请检查 data/accounts.json');
+  if (!Array.isArray(a.groups) || !a.groups.length) a.groups = [{ id: GROUP_ID, name: GROUP_NAME }];
+  return a;
 }
 
 function saveAccounts(dataDir, a) {
-  fs.writeFileSync(accountsPath(dataDir), JSON.stringify(a, null, 2), { mode: 0o600 });
+  const target = accountsPath(dataDir);
+  const tmp = target + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(a, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, target);
 }
 
 function publicUser(user, group) {

@@ -2,7 +2,7 @@
 
 自用资料与刷题系统：**只做安卓端**。资料、收藏/错题、我的三个标签；题库和资料放在自己的一台服务器上，不依赖域名和 HTTPS。
 
-工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.1.0`。
+工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.1.1`。
 
 ## 现在已经能做什么
 
@@ -43,7 +43,9 @@ node server\server.js
 
 ## 平板 / 手机测试
 
-USB 连上后，把手机的 8730 反向映射到电脑，App 默认服务器地址就是 `http://127.0.0.1:8730`：
+默认服务器地址写在 `android\server.txt`，打包时会作为 `assets/server.txt` 放进 APK，第一次安装就按它连接，不需要手动输入。当前写的是 `http://192.168.31.239:8730`；电脑 IP 变了就改这个文件再打包，或在登录页/「我的 → 修改」里换地址。
+
+如果临时用 USB 调试，也可以把手机的 8730 反向映射到电脑：
 
 ```powershell
 adb reverse tcp:8730 tcp:8730
@@ -56,8 +58,6 @@ adb shell am start -n com.quizbook.local/.MainActivity
 ```powershell
 android\build.ps1 -Install -Serial 6b12428
 ```
-
-换服务器地址：App 里「我的 → 改服务器地址」，填 `http://电脑局域网IP:8730`。
 
 ## 导入一份试卷
 

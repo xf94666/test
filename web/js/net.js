@@ -36,7 +36,12 @@
     const text = await raw(path, opt);
     let obj;
     try { obj = JSON.parse(text); } catch (e) { throw new Error('返回格式不对：' + text.slice(0, 80)); }
-    if (obj && obj.__error) throw new Error(obj.__error);
+    if (obj && obj.__error) {
+      const err = new Error(obj.__error);
+      const m = /^HTTP (\d{3})/.exec(String(obj.__error));
+      if (m) err.status = Number(m[1]);
+      throw err;
+    }
     return obj;
   }
 

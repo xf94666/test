@@ -97,14 +97,16 @@
       '<div class="auth-brand"><div class="auth-mark">Q</div><div class="auth-name">QuizBook</div>' +
       '<div class="auth-slogan">资料与刷题，放在自己的服务器上</div></div>' +
       '<div class="auth-card">' +
-      '<div class="auth-switch">' +
-      '<button data-act="auth-mode" data-mode="login" class="' + (authMode === 'login' ? 'on' : '') + '">登录</button>' +
-      '<button data-act="auth-mode" data-mode="register" class="' + (authMode === 'register' ? 'on' : '') + '">加入</button>' +
-      '</div>' +
+      (setup ? '' :
+        '<div class="auth-switch">' +
+        '<button data-act="auth-mode" data-mode="login" class="' + (authMode === 'login' ? 'on' : '') + '">登录</button>' +
+        '<button data-act="auth-mode" data-mode="register" class="' + (authMode === 'register' ? 'on' : '') + '">加入</button>' +
+        '</div>') +
+      (authStatus && authStatus.offline ? '<div class="auth-alert">连不上服务器，请检查服务是否启动或更换地址。</div>' : '') +
       (setup ? '<div class="auth-lead">创建第一个账号。这台服务器上的旧资料会归到这个账号。</div>' : '') +
       '<label class="auth-label">名字<input id="authName" class="text auth-input" autocomplete="username" placeholder="例如 小林"></label>' +
       '<label class="auth-label">6 位 PIN<input id="authPin" class="text auth-input" inputmode="numeric" maxlength="6" type="password" autocomplete="current-password" placeholder="••••••"></label>' +
-      (authMode === 'register' && !setup ? '<label class="auth-label">群组邀请码<input id="authInvite" class="text auth-input" autocapitalize="characters" placeholder="向服务器主人索取"></label>' : '') +
+      (authMode === 'register' && !setup ? '<label class="auth-label">邀请码<input id="authInvite" class="text auth-input" autocapitalize="characters" placeholder="向服务器主人索取"></label>' : '') +
       '<button class="btn primary auth-submit" data-act="auth-submit">' + (authMode === 'login' ? '进入资料库' : (setup ? '创建账号' : '加入群组')) + '</button>' +
       '<div class="auth-server"><span>' + esc(QB.serverBase()) + '</span><button data-act="edit-server">换服务器</button></div>' +
       '</div></div>';
@@ -149,7 +151,7 @@
     clearAuth();
     db = load(LS_BASE);
     authMode = 'login';
-    QB.api('/auth/status').then((s) => renderAuth(s)).catch(() => renderAuth({ needsSetup: false, groupName: '我的圈子' }));
+    QB.api('/auth/status').then((s) => renderAuth(s)).catch(() => renderAuth({ needsSetup: false, groupName: '我的圈子', offline: true }));
   }
 
 
@@ -756,9 +758,9 @@
 
   function appVersion() {
     try {
-      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.1.0';
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.1.1';
     } catch (e) {}
-    return '0.1.0';
+    return '0.1.1';
   }
 
   function renderMe() {
@@ -2334,7 +2336,10 @@
     if (act === 'save-server') {
       const val = ($('serverInput') || {}).value || '';
       if (QB.hasNative() && window.Native.setServer) {
-        Native.setServer(val.trim());
+        let v = val.trim().replace(/\s+/g, '');
+        if (!/^https?:\/\//i.test(v)) v = 'http://' + v;
+        if (/^https?:\/\/[^/]+$/i.test(v) && !/:\d+$/i.test(v)) v += ':8730';
+        Native.setServer(v);
         closeModal();
         toast('已保存，正在连接…');
         if (currentUser) initSync(); else refreshAuthStatus();
@@ -2526,7 +2531,7 @@
 
   async function refreshAuthStatus() {
     try { renderAuth(await QB.api('/auth/status')); }
-    catch (e) { renderAuth({ needsSetup: false, groupName: '我的圈子' }); }
+    catch (e) { renderAuth({ needsSetup: false, groupName: '我的圈子', offline: true }); }
   }
 
   async function boot() {
@@ -2542,6 +2547,16 @@
         applyAuth(saved.token, r.user);
         return;
       } catch (e) {
+        if (e.status === 401) {
+          clearAuth();
+          refreshAuthStatus();
+          return;
+        }
+        if (saved.user) {
+          applyAuth(saved.token, saved.user);
+          toast('连不上服务器，先显示本机缓存');
+          return;
+        }
         clearAuth();
       }
     }
