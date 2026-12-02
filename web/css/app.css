@@ -240,6 +240,8 @@ main#view {
 .q-item .t { font-size: 14.5px; line-height: 1.55; }
 .q-item .m { font-size: 12px; color: var(--muted); margin-top: 5px; display: flex; gap: 10px; flex-wrap: wrap; }
 .q-item .m .w { color: var(--red); }
+.q-item .m .star { color: var(--green); }
+.sec-label { font-size: 12px; color: var(--muted); margin: 14px 0 2px; letter-spacing: .04em; }
 
 .group-title { font-size: 13px; color: var(--muted); margin: 18px 0 6px; }
 
