@@ -63,20 +63,28 @@ function nextNo(dataDir) {
 function codeOf(no) { return 'F' + String(no).padStart(4, '0'); }
 
 function withCode(m) {
-  return Object.assign({}, m, { code: codeOf(m.no), url: '/api/v1/files/' + m.id + '/raw' });
+  return Object.assign({}, m, {
+    code: codeOf(m.no),
+    trashed: !!m.trashedAt,
+    url: '/api/v1/files/' + m.id + '/raw',
+  });
 }
 
 export function listFiles(dataDir, opt = {}) {
   const q = String(opt.q || '').trim().toLowerCase();
   const category = String(opt.category || '').trim();
   const userId = String(opt.userId || 'u1');
-  let list = allMeta(dataDir).filter((m) => m.visibility !== 'private' || m.ownerId === userId);
-  if (category) list = list.filter((m) => m.category === category);
-  if (q) {
+  const trash = !!opt.trash;
+  let list = allMeta(dataDir).filter((m) => (trash ? !!m.trashedAt : !m.trashedAt));
+  list = list.filter((m) => m.visibility !== 'private' || m.ownerId === userId);
+  if (!trash && category) list = list.filter((m) => m.category === category);
+  if (!trash && q) {
     list = list.filter((m) => [m.name, m.code, m.category, (m.tags || []).join(' '), m.note]
       .join(' ').toLowerCase().includes(q));
   }
-  list.sort((a, b) => (a.no || 0) - (b.no || 0));
+  list.sort((a, b) => trash
+    ? String(b.trashedAt || '').localeCompare(String(a.trashedAt || ''))
+    : (a.no || 0) - (b.no || 0));
   return list.map(withCode);
 }
 
@@ -155,8 +163,30 @@ export function updateFile(dataDir, id, patch = {}) {
 }
 
 export function deleteFile(dataDir, id) {
+  const m = readMeta(dataDir, id);
+  if (!m) return false;
+  m.trashedAt = new Date().toISOString();
+  m.trashedBy = String(m.ownerId || 'u1');
+  m.updatedAt = m.trashedAt;
+  fs.writeFileSync(path.join(fileDir(dataDir, id), 'meta.json'), JSON.stringify(m, null, 2));
+  return true;
+}
+
+export function restoreFile(dataDir, id) {
+  const m = readMeta(dataDir, id);
+  if (!m || !m.trashedAt) return null;
+  delete m.trashedAt;
+  delete m.trashedBy;
+  m.updatedAt = new Date().toISOString();
+  fs.writeFileSync(path.join(fileDir(dataDir, id), 'meta.json'), JSON.stringify(m, null, 2));
+  return withCode(m);
+}
+
+export function purgeFile(dataDir, id) {
   const dir = fileDir(dataDir, id);
   if (!fs.existsSync(dir)) return false;
+  const meta = readMeta(dataDir, id);
+  if (!meta || !meta.trashedAt) return false;
   fs.rmSync(dir, { recursive: true, force: true });
   return true;
 }
@@ -203,7 +233,7 @@ export function readMarked(dataDir, id) {
 
 export function categories(dataDir) {
   const used = new Set();
-  for (const m of allMeta(dataDir)) if (m.category) used.add(m.category);
+  for (const m of allMeta(dataDir)) if (m.category && !m.trashedAt) used.add(m.category);
   return Array.from(new Set(DEFAULT_CATEGORIES.concat(Array.from(used))));
 }
 

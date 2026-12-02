@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { docxToLines } from './lib/docx.js';
 import { parseExam } from './lib/exam.js';
 import { ensureDir, writeBank, listBanks, readBank, appendAttempts, stats } from './lib/store.js';
-import { listFiles, getFile, saveUpload, updateFile, deleteFile, categories, readRaw, saveMarked, readMarked } from './lib/files.js';
+import { listFiles, getFile, saveUpload, updateFile, deleteFile, restoreFile, purgeFile, categories, readRaw, saveMarked, readMarked } from './lib/files.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -60,6 +60,8 @@ function readBody(req) {
 
 async function api(req, res, pathname, query) {
   if (req.method === 'OPTIONS') return send(res, 204, '');
+  const override = String(req.headers['x-http-method-override'] || '').toUpperCase();
+  if (['PATCH', 'DELETE', 'PUT'].includes(override)) req.method = override;
 
   if (pathname === '/api/v1/meta') {
     return json(res, 200, {
@@ -129,13 +131,16 @@ async function api(req, res, pathname, query) {
   }
 
   if (pathname === '/api/v1/files' && req.method === 'GET') {
+    const trash = query.get('trash') === '1';
     return json(res, 200, {
       ok: true,
       files: listFiles(DATA, {
         q: query.get('q') || '',
         category: query.get('category') || '',
         userId: query.get('userId') || USER_ID,
+        trash,
       }),
+      trashCount: listFiles(DATA, { userId: query.get('userId') || USER_ID, trash: true }).length,
     });
   }
 
@@ -193,6 +198,20 @@ async function api(req, res, pathname, query) {
     return fs.createReadStream(raw.path).pipe(res);
   }
 
+  const restoreMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/restore$/);
+  if (restoreMatch && req.method === 'POST') {
+    const file = restoreFile(DATA, restoreMatch[1]);
+    if (!file) return json(res, 404, { ok: false, error: 'not found or not trashed' });
+    return json(res, 200, { ok: true, file });
+  }
+
+  const purgeMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/purge$/);
+  if (purgeMatch && req.method === 'DELETE') {
+    const purged = purgeFile(DATA, purgeMatch[1]);
+    if (!purged) return json(res, 404, { ok: false, error: 'not found or not trashed' });
+    return json(res, 200, { ok: true, purged: true });
+  }
+
   const fileMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)$/);
   if (fileMatch && req.method === 'GET') {
     const file = getFile(DATA, fileMatch[1]);
@@ -209,7 +228,9 @@ async function api(req, res, pathname, query) {
   }
 
   if (fileMatch && req.method === 'DELETE') {
-    return json(res, 200, { ok: true, deleted: deleteFile(DATA, fileMatch[1]) });
+    const trashed = deleteFile(DATA, fileMatch[1]);
+    if (!trashed) return json(res, 404, { ok: false, error: 'not found or already trashed' });
+    return json(res, 200, { ok: true, trashed: true });
   }
 
   return json(res, 404, { ok: false, error: 'no route', path: pathname });

@@ -330,8 +330,16 @@ public class MainActivity extends Activity {
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(30000);
-                conn.setRequestMethod("POST".equalsIgnoreCase(method) ? "POST" : "GET");
-                if ("POST".equalsIgnoreCase(method)) {
+                String m = method == null ? "GET" : method.trim().toUpperCase();
+                boolean sendBody = "POST".equals(m) || "PATCH".equals(m) || "PUT".equals(m);
+                if ("PATCH".equals(m)) {
+                    // HttpURLConnection 不认 PATCH，借用 POST + 覆盖头，服务端会还原成 PATCH
+                    conn.setRequestMethod("POST");
+                    conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+                } else {
+                    conn.setRequestMethod(m);
+                }
+                if (sendBody) {
                     conn.setDoOutput(true);
                     conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                     byte[] out = (body == null ? "{}" : body).getBytes("UTF-8");
