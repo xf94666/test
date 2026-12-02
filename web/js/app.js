@@ -1,7 +1,8 @@
 (function () {
   'use strict';
 
-  const LS_KEY = 'qb.v1';
+  const LS_BASE = 'qb.v1';
+  const AUTH_KEY = 'qb.auth';
   const $ = (id) => document.getElementById(id);
   const view = $('view');
   const modal = $('modal');
@@ -9,7 +10,12 @@
   const TYPE_LABEL = { single: '单选', multiple: '多选', judge: '判断', fill: '填空', essay: '大题' };
   const MODE_LABEL = { seq: '顺序练习', random: '随机练习', wrong: '错题重练', daily: '每日一练', exam: '模拟考' };
 
-  let db = load();
+  let LS_KEY = LS_BASE;
+  let db = load(LS_KEY);
+  let currentUser = null;
+  let authToken = '';
+  let authMode = 'login';   // login / register
+  let authStatus = null;
   let tab = 'files';
   let timer = null;
   let pendingBank = null;   // 导入预览中、尚未入库的题库
@@ -46,9 +52,9 @@
   }
 
   // ── 本地存储 ─────────────────────────────────────────────
-  function load() {
+  function load(key) {
     let d = null;
-    try { d = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch (e) {}
+    try { d = JSON.parse(localStorage.getItem(key || LS_KEY) || 'null'); } catch (e) {}
     if (!d || typeof d !== 'object') d = {};
     if (!d.banks || typeof d.banks !== 'object') d.banks = {};
     if (!Array.isArray(d.attempts)) d.attempts = [];
@@ -69,6 +75,83 @@
       localStorage.setItem(LS_KEY, JSON.stringify(db));
     } catch (e) { toast('本地存储不足，请清理数据'); }
   }
+
+  function saveAuth() {
+    try { localStorage.setItem(AUTH_KEY, JSON.stringify({ token: authToken, user: currentUser })); } catch (e) {}
+  }
+  function clearAuth() {
+    authToken = '';
+    currentUser = null;
+    QB.setToken('');
+    try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
+  }
+  function storageKeyFor(id) { return id === 'u1' ? LS_BASE : LS_BASE + ':' + id; }
+  function initials(name) { return String(name || '?').trim().slice(0, 1).toUpperCase(); }
+
+  function renderAuth(status) {
+    authStatus = status || authStatus || { needsSetup: true, groupName: '我的圈子' };
+    const setup = !!authStatus.needsSetup;
+    authMode = setup ? 'register' : authMode;
+    if (view) view.innerHTML =
+      '<div class="auth-wrap">' +
+      '<div class="auth-brand"><div class="auth-mark">Q</div><div class="auth-name">QuizBook</div>' +
+      '<div class="auth-slogan">资料与刷题，放在自己的服务器上</div></div>' +
+      '<div class="auth-card">' +
+      '<div class="auth-switch">' +
+      '<button data-act="auth-mode" data-mode="login" class="' + (authMode === 'login' ? 'on' : '') + '">登录</button>' +
+      '<button data-act="auth-mode" data-mode="register" class="' + (authMode === 'register' ? 'on' : '') + '">加入</button>' +
+      '</div>' +
+      (setup ? '<div class="auth-lead">创建第一个账号。这台服务器上的旧资料会归到这个账号。</div>' : '') +
+      '<label class="auth-label">名字<input id="authName" class="text auth-input" autocomplete="username" placeholder="例如 小林"></label>' +
+      '<label class="auth-label">6 位 PIN<input id="authPin" class="text auth-input" inputmode="numeric" maxlength="6" type="password" autocomplete="current-password" placeholder="••••••"></label>' +
+      (authMode === 'register' && !setup ? '<label class="auth-label">群组邀请码<input id="authInvite" class="text auth-input" autocapitalize="characters" placeholder="向服务器主人索取"></label>' : '') +
+      '<button class="btn primary auth-submit" data-act="auth-submit">' + (authMode === 'login' ? '进入资料库' : (setup ? '创建账号' : '加入群组')) + '</button>' +
+      '<div class="auth-server"><span>' + esc(QB.serverBase()) + '</span><button data-act="edit-server">换服务器</button></div>' +
+      '</div></div>';
+    const tabs = $('tabs');
+    if (tabs) tabs.classList.add('hidden');
+    const viewerEl = $('viewer');
+    if (viewerEl) viewerEl.classList.add('hidden');
+  }
+
+  async function submitAuth() {
+    const name = ($('authName') && $('authName').value || '').trim();
+    const pin = ($('authPin') && $('authPin').value || '').trim();
+    const invite = ($('authInvite') && $('authInvite').value || '').trim();
+    if (!name || !/^\d{6}$/.test(pin)) { toast('名字和 6 位 PIN 都要填'); return; }
+    const btn = document.querySelector('[data-act="auth-submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = '请稍候…'; }
+    try {
+      const path = authMode === 'register' ? '/auth/register' : '/auth/login';
+      const r = await QB.api(path, { method: 'POST', body: { name, pin, invite } });
+      applyAuth(r.token, r.user);
+      toast(authMode === 'register' ? '已加入「' + (r.user.groupName || '我的圈子') + '」' : '欢迎回来，' + r.user.name);
+    } catch (e) {
+      toast(e.message || '登录失败');
+      if (btn) { btn.disabled = false; btn.textContent = authMode === 'login' ? '进入资料库' : (authStatus && authStatus.needsSetup ? '创建账号' : '加入群组'); }
+    }
+  }
+
+  function applyAuth(token, user) {
+    authToken = token;
+    currentUser = user;
+    QB.setToken(token);
+    LS_KEY = storageKeyFor(user.id);
+    db = load(LS_KEY);
+    saveAuth();
+    const tabs = $('tabs');
+    if (tabs) tabs.classList.remove('hidden');
+    showTab('files');
+    initSync();
+  }
+
+  function logout() {
+    clearAuth();
+    db = load(LS_BASE);
+    authMode = 'login';
+    QB.api('/auth/status').then((s) => renderAuth(s)).catch(() => renderAuth({ needsSetup: false, groupName: '我的圈子' }));
+  }
+
 
   // ── 数据访问 ─────────────────────────────────────────────
   function banks() {
@@ -673,13 +756,18 @@
 
   function appVersion() {
     try {
-      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.0.9';
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.1.0';
     } catch (e) {}
-    return '0.0.9';
+    return '0.1.0';
   }
 
   function renderMe() {
+    const name = currentUser ? currentUser.name : '未登录';
+    const group = currentUser ? currentUser.groupName : '我的圈子';
     let html = '<div class="top"><h1>我的</h1></div>' +
+      '<div class="me-card"><span class="me-avatar">' + esc(initials(name)) + '</span>' +
+      '<div class="me-id"><b>' + esc(name) + '</b><span>' + esc(group) + '</span></div>' +
+      (currentUser ? '<button class="text-btn" data-act="logout">退出</button>' : '') + '</div>' +
       '<div class="settings-group">' +
       '<div class="setting-row"><div class="setting-main"><div class="setting-title">服务器</div>' +
       '<div class="setting-value">' + esc(serverLabel()) + '</div></div>' +
@@ -781,9 +869,13 @@
       '<div class="explorer-head"><span>名称</span><span class="col-date">修改日期</span><span class="col-size">大小</span><span></span></div>';
     list.forEach((f) => {
       const badge = fileBadge(f);
-      const sub = [f.code, f.marked ? '有批注版' : '', f._pending ? '未上传修改' : ''].filter(Boolean).join(' · ');
+      const isImg = (f.ext || '') === '.png' || (f.ext || '') === '.jpg' || (f.ext || '') === '.jpeg' || (f.ext || '') === '.webp' || (f.ext || '') === '.gif';
+      const icon = isImg
+        ? '<span class="ftype thumb"><img src="' + esc(fileUrl(f)) + '" loading="lazy" alt=""></span>'
+        : '<span class="ftype ' + badge.cls + '">' + badge.label + '</span>';
+      const sub = [f.code, f.ownerId && currentUser && f.ownerId !== currentUser.id ? '共享' : '', f.marked ? '有批注版' : '', f._pending ? '未上传修改' : ''].filter(Boolean).join(' · ');
       html += '<div class="file-row" data-act="file-view" data-id="' + f.id + '">' +
-        '<span class="ftype ' + badge.cls + '">' + badge.label + '</span>' +
+        icon +
         '<div class="file-primary"><div class="file-name">' + esc(f.name) + '</div>' +
         '<div class="file-sub">' + esc(sub) + '</div></div>' +
         '<span class="file-date">' + esc(fmtDate(f.updatedAt)) + '</span>' +
@@ -823,6 +915,7 @@
     const raw = db.filesCache.find((f) => f.id === id);
     if (!raw) return;
     const f = fileView(raw);
+    const mine = !f.ownerId || !currentUser || f.ownerId === currentUser.id;
     const peers = db.filesCache.filter((x) => x.id !== id && x.category === f.category).slice(0, 8);
     const related = peers.length
       ? '<div class="related-index"><div class="label">相关资料</div><div class="related-list">' +
@@ -837,21 +930,21 @@
     openModal('<div class="detail-head"><h3>' + esc(f.code) + ' · ' + esc(f.name) + '</h3>' +
       '<button class="icon-btn" data-act="close-modal" title="关闭">✕</button></div>' +
       '<div class="sub">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · v' + (f.version || 1) +
-      ' · ' + fmtDate(f.updatedAt) + (f._pending ? ' · 有本地未上传的修改' : '') + '</div>' +
+      ' · ' + fmtDate(f.updatedAt) + (!mine ? ' · 共享文件' : '') + (f._pending ? ' · 有本地未上传的修改' : '') + '</div>' +
       preview +
       (f.note ? '<div class="browse-answer" style="margin-top:10px"><div class="label">备注</div><div class="body">' + esc(f.note) + '</div></div>' : '') +
       related +
       '<div class="actions" style="margin-top:12px">' +
       '<button class="btn primary" data-act="view-file" data-id="' + f.id + '">打开</button>' +
       (f.marked ? '<button class="btn" data-act="open-marked" data-id="' + f.id + '">打开批注版</button>' : '') +
-      '<button class="btn small" data-act="replace-file" data-id="' + f.id + '">替换</button>' +
-      '<button class="btn danger small" data-act="delete-file" data-id="' + f.id + '">删除</button></div>' +
-      '<details class="edit-box"><summary>属性</summary>' +
+      (mine ? '<button class="btn small" data-act="replace-file" data-id="' + f.id + '">替换</button>' +
+      '<button class="btn danger small" data-act="delete-file" data-id="' + f.id + '">删除</button></div>' : '</div>') +
+      (mine ? '<details class="edit-box"><summary>属性</summary>' +
       '<input class="text" id="feName" value="' + esc(f.name) + '" placeholder="文件名">' +
       '<input class="text" id="feCat" value="' + esc(f.category || '') + '" placeholder="分类（可选）">' +
       '<textarea class="text" id="feNote" rows="3" placeholder="备注">' + esc(f.note || '') + '</textarea>' +
       '<div class="actions"><button class="btn" data-act="save-local-edit" data-id="' + f.id + '">保存</button>' +
-      '<button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">上传</button></div></details>');
+      '<button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">上传</button></div></details>' : ''));
   }
 
   function readFileEditForm() {
@@ -941,7 +1034,7 @@
     toast('正在上传…');
     try {
       const data = await fileToBase64(f);
-      const body = { name: f.name, data, category: cat, userId: 'u1', visibility: 'public', rawUpload: !!rawUpload };
+      const body = { name: f.name, data, category: cat, visibility: 'public', rawUpload: !!rawUpload };
       if (replaceId) {
         body.id = replaceId;
         const old = db.filesCache.find((f) => f.id === replaceId);
@@ -1043,6 +1136,7 @@
   function buildViewerShell() {
     const f = viewer.file;
     const readonly = viewer.marked;
+    const canSave = !readonly && (!f.ownerId || !currentUser || f.ownerId === currentUser.id);
     const editable = !readonly;
     const drawable = editable && (viewer.type === 'pdf' || viewer.type === 'image');
     let side = '';
@@ -1086,7 +1180,7 @@
       '<div class="viewer-bar"><button class="icon-btn" data-act="viewer-close">✕</button>' +
       '<div class="grow"><div class="viewer-title">' + esc(f.code || '') + ' · ' + esc(f.name) + '</div>' +
       '<div class="viewer-sub" id="viewerSub"></div></div>' +
-      (readonly ? '' : '<button class="btn primary small" data-act="viewer-upload">' + (viewer.type === 'docx' ? '保存旁注' : '保存副本') + '</button>') +
+      (canSave ? '<button class="btn primary small" data-act="viewer-upload">' + (viewer.type === 'docx' ? '保存旁注' : '保存副本') + '</button>' : '') +
       '<button class="icon-btn" data-act="viewer-more" title="更多">⋯</button></div>' +
       '<div class="viewer-main"><div class="viewer-stage" id="viewerStage"><div class="viewer-pages" id="viewerPages"></div></div>' +
       side + panel +
@@ -1973,6 +2067,16 @@
     }
     const act = b.getAttribute('data-act');
 
+    if (act === 'auth-mode') {
+      authMode = b.getAttribute('data-mode') || 'login';
+      renderAuth();
+      return;
+    }
+    if (act === 'auth-submit') { submitAuth(); return; }
+    if (act === 'logout') {
+      logout();
+      return;
+    }
     if (act === 'sync') { syncBanks(false); return; }
     if (act === 'go-me') { showTab('me'); return; }
     if (act === 'browse') { openBrowse(b.getAttribute('data-bank')); return; }
@@ -2232,8 +2336,8 @@
       if (QB.hasNative() && window.Native.setServer) {
         Native.setServer(val.trim());
         closeModal();
-        toast('已保存，正在测试…');
-        syncBanks(false);
+        toast('已保存，正在连接…');
+        if (currentUser) initSync(); else refreshAuthStatus();
       } else {
         toast('当前是网页版，服务器地址由访问地址决定');
       }
@@ -2369,6 +2473,12 @@
   });
 
   // 文件选择
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target && ['authName', 'authPin', 'authInvite'].includes(e.target.id)) {
+      e.preventDefault();
+      submitAuth();
+    }
+  });
   const fileInput = $('fileDocx');
   if (fileInput) fileInput.addEventListener('change', function () {
     const f = this.files && this.files[0];
@@ -2405,11 +2515,8 @@
   });
 
   // 启动
-  function init() {
+  function initSync() {
     showTab('files');
-    try {
-      if (QB.hasNative() && window.Native.ready) Native.ready();
-    } catch (e) {}
     syncBanks(true);
     flushAttempts();
     syncFiles(true);
@@ -2417,5 +2524,30 @@
     if (QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
   }
 
-  init();
+  async function refreshAuthStatus() {
+    try { renderAuth(await QB.api('/auth/status')); }
+    catch (e) { renderAuth({ needsSetup: false, groupName: '我的圈子' }); }
+  }
+
+  async function boot() {
+    try {
+      if (QB.hasNative() && window.Native.ready) Native.ready();
+    } catch (e) {}
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null'); } catch (e) {}
+    if (saved && saved.token) {
+      QB.setToken(saved.token);
+      try {
+        const r = await QB.api('/auth/me');
+        applyAuth(saved.token, r.user);
+        return;
+      } catch (e) {
+        clearAuth();
+      }
+    }
+    refreshAuthStatus();
+  }
+
+  boot();
 })();
+

@@ -70,10 +70,10 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#F4F6F4"));
+        root.setBackgroundColor(Color.parseColor("#F6F5F1"));
 
         web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#F4F6F4"));
+        web.setBackgroundColor(Color.parseColor("#F6F5F1"));
         root.addView(web, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -319,7 +319,7 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String api(String path, String method, String body) {
+        public String api(String path, String method, String body, String token) {
             String base = server();
             if (base == null || base.isEmpty()) {
                 return err("服务器地址为空，请在「我的」里设置");
@@ -330,6 +330,7 @@ public class MainActivity extends Activity {
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(30000);
+                if (token != null && !token.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + token);
                 String m = method == null ? "GET" : method.trim().toUpperCase();
                 boolean sendBody = "POST".equals(m) || "PATCH".equals(m) || "PUT".equals(m);
                 if ("PATCH".equals(m)) {

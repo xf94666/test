@@ -3,21 +3,32 @@
 (function () {
   const hasNative = () => !!(window.Native && typeof window.Native.api === 'function');
 
+  let token = '';
+  function setToken(t) { token = String(t || ''); }
+  function getToken() { return token; }
+
   async function raw(path, opt) {
     opt = opt || {};
     if (hasNative()) {
       const body = opt.body == null ? '' : JSON.stringify(opt.body);
-      const text = await Native.api('/api/v1' + path, opt.method || 'GET', body);
+      const text = await Native.api('/api/v1' + path, opt.method || 'GET', body, token);
       if (text == null || text === '') throw new Error('服务器没有响应');
       return text;
     }
+    const headers = {};
+    if (opt.body != null) headers['Content-Type'] = 'application/json';
+    if (token) headers.Authorization = 'Bearer ' + token;
     const res = await fetch('/api/v1' + path, {
       method: opt.method || 'GET',
-      headers: opt.body == null ? {} : { 'Content-Type': 'application/json' },
+      headers,
       body: opt.body == null ? undefined : JSON.stringify(opt.body),
     });
     const text = await res.text();
-    if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + text.slice(0, 100));
+    if (!res.ok) {
+      const err = new Error('HTTP ' + res.status + ' ' + text.slice(0, 100));
+      err.status = res.status;
+      throw err;
+    }
     return text;
   }
 
@@ -39,5 +50,11 @@
   QB.raw = raw;
   QB.hasNative = hasNative;
   QB.serverBase = serverBase;
-  QB.fileUrl = (p) => serverBase() + p;
+  QB.setToken = setToken;
+  QB.getToken = getToken;
+  QB.fileUrl = (p) => {
+    const base = serverBase() + p;
+    if (!token) return base;
+    return base + (p.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(token);
+  };
 })();
