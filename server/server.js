@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { docxToLines } from './lib/docx.js';
 import { parseExam } from './lib/exam.js';
 import { ensureDir, writeBank, listBanks, readBank, appendAttempts, stats } from './lib/store.js';
+import { listFiles, getFile, saveUpload, updateFile, deleteFile, restoreFile, purgeFile, categories, readRaw, saveMarked, readMarked } from './lib/files.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -59,6 +60,8 @@ function readBody(req) {
 
 async function api(req, res, pathname, query) {
   if (req.method === 'OPTIONS') return send(res, 204, '');
+  const override = String(req.headers['x-http-method-override'] || '').toUpperCase();
+  if (['PATCH', 'DELETE', 'PUT'].includes(override)) req.method = override;
 
   if (pathname === '/api/v1/meta') {
     return json(res, 200, {
@@ -120,6 +123,114 @@ async function api(req, res, pathname, query) {
 
   if (pathname === '/api/v1/stats' && req.method === 'GET') {
     return json(res, 200, { ok: true, stats: stats(DATA, query.get('userId') || USER_ID) });
+  }
+
+  // ── 资料库 ──────────────────────────────────────────────
+  if (pathname === '/api/v1/categories' && req.method === 'GET') {
+    return json(res, 200, { ok: true, categories: categories(DATA) });
+  }
+
+  if (pathname === '/api/v1/files' && req.method === 'GET') {
+    const trash = query.get('trash') === '1';
+    return json(res, 200, {
+      ok: true,
+      files: listFiles(DATA, {
+        q: query.get('q') || '',
+        category: query.get('category') || '',
+        userId: query.get('userId') || USER_ID,
+        trash,
+      }),
+      trashCount: listFiles(DATA, { userId: query.get('userId') || USER_ID, trash: true }).length,
+    });
+  }
+
+  if (pathname === '/api/v1/files' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    try {
+      const file = saveUpload(DATA, body || {});
+      return json(res, 200, { ok: true, file });
+    } catch (e) {
+      return json(res, 400, { ok: false, error: String(e.message || e) });
+    }
+  }
+
+  const rawMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/raw$/);
+  if (rawMatch && req.method === 'GET') {
+    const raw = readRaw(DATA, rawMatch[1]);
+    if (!raw) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
+    const name = String(raw.meta.name || 'file').replace(/["\r\n]/g, '');
+    const ext = raw.meta.ext || '';
+    res.writeHead(200, {
+      'Content-Type': raw.meta.mime || 'application/octet-stream',
+      'Content-Length': raw.meta.size,
+      'Content-Disposition': 'inline; filename="file' + ext + '"; filename*=UTF-8\'\'' + encodeURIComponent(name),
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
+    });
+    return fs.createReadStream(raw.path).pipe(res);
+  }
+
+  const markMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/marks$/);
+  if (markMatch && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    try {
+      const file = saveMarked(DATA, markMatch[1], body || {});
+      return json(res, 200, { ok: true, file });
+    } catch (e) {
+      return json(res, 400, { ok: false, error: String(e.message || e) });
+    }
+  }
+
+  const markedMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/marked$/);
+  if (markedMatch && req.method === 'GET') {
+    const raw = readMarked(DATA, markedMatch[1]);
+    if (!raw) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
+    const name = String(raw.mark.name || 'marked.pdf').replace(/["\r\n]/g, '');
+    res.writeHead(200, {
+      'Content-Type': raw.mark.mime || 'application/octet-stream',
+      'Content-Length': raw.mark.size,
+      'Content-Disposition': 'inline; filename="marked' + (raw.mark.ext || '') + '"; filename*=UTF-8\'\'' + encodeURIComponent(name),
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
+    });
+    return fs.createReadStream(raw.path).pipe(res);
+  }
+
+  const restoreMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/restore$/);
+  if (restoreMatch && req.method === 'POST') {
+    const file = restoreFile(DATA, restoreMatch[1]);
+    if (!file) return json(res, 404, { ok: false, error: 'not found or not trashed' });
+    return json(res, 200, { ok: true, file });
+  }
+
+  const purgeMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/purge$/);
+  if (purgeMatch && req.method === 'DELETE') {
+    const purged = purgeFile(DATA, purgeMatch[1]);
+    if (!purged) return json(res, 404, { ok: false, error: 'not found or not trashed' });
+    return json(res, 200, { ok: true, purged: true });
+  }
+
+  const fileMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)$/);
+  if (fileMatch && req.method === 'GET') {
+    const file = getFile(DATA, fileMatch[1]);
+    if (!file) return json(res, 404, { ok: false, error: 'not found' });
+    return json(res, 200, { ok: true, file });
+  }
+
+  if (fileMatch && req.method === 'PATCH') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    const file = updateFile(DATA, fileMatch[1], body || {});
+    if (!file) return json(res, 404, { ok: false, error: 'not found' });
+    return json(res, 200, { ok: true, file });
+  }
+
+  if (fileMatch && req.method === 'DELETE') {
+    const trashed = deleteFile(DATA, fileMatch[1]);
+    if (!trashed) return json(res, 404, { ok: false, error: 'not found or already trashed' });
+    return json(res, 200, { ok: true, trashed: true });
   }
 
   return json(res, 404, { ok: false, error: 'no route', path: pathname });

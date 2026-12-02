@@ -10,10 +10,18 @@
   const MODE_LABEL = { seq: '顺序练习', random: '随机练习', wrong: '错题重练', daily: '每日一练', exam: '模拟考' };
 
   let db = load();
-  let tab = 'home';
+  let tab = 'files';
   let timer = null;
   let pendingBank = null;   // 导入预览中、尚未入库的题库
   let busy = false;
+  let browse = null;        // { bankId, onlyMarked }
+  let updateInfo = null;
+  let updateQuiet = true;
+  let fileQuery = '';
+  let fileCategory = '';
+  let fileTrashMode = false;
+  let replaceFileId = null;
+  let viewer = null;        // 内置查看器状态
 
   // ── 基础工具 ─────────────────────────────────────────────
   function esc(s) {
@@ -45,6 +53,11 @@
     if (!d.banks || typeof d.banks !== 'object') d.banks = {};
     if (!Array.isArray(d.attempts)) d.attempts = [];
     if (!d.wrong || typeof d.wrong !== 'object') d.wrong = {};
+    if (!d.notes || typeof d.notes !== 'object') d.notes = {};
+    if (!d.fileEdits || typeof d.fileEdits !== 'object') d.fileEdits = {};
+    if (!d.fileMarks || typeof d.fileMarks !== 'object') d.fileMarks = {};
+    if (!Array.isArray(d.filesCache)) d.filesCache = [];
+    if (!Array.isArray(d.trashCache)) d.trashCache = [];
     if (!d.settings || typeof d.settings !== 'object') d.settings = {};
     if (typeof d.settings.goal !== 'number') d.settings.goal = 20;
     if (d.session && !Array.isArray(d.session.ids)) d.session = null;
@@ -68,6 +81,29 @@
   }
   function wrongKeysOfBank(bankId) {
     return Object.keys(db.wrong).filter((k) => k.indexOf(bankId + ':') === 0);
+  }
+  function starredKeysOfBank(bankId) {
+    return Object.keys(db.notes).filter((k) => {
+      if (k.indexOf(bankId + ':') !== 0) return false;
+      return !!(db.notes[k] && db.notes[k].star);
+    });
+  }
+  function noteKey(bankId, qid) { return bankId + ':' + qid; }
+  function getNote(bankId, qid) { return db.notes[noteKey(bankId, qid)] || {}; }
+  function setNote(bankId, qid, patch) {
+    const k = noteKey(bankId, qid);
+    const cur = db.notes[k] || {};
+    const next = Object.assign({}, cur, patch);
+    if (!next.star && (!next.tags || !next.tags.length)) delete db.notes[k];
+    else db.notes[k] = next;
+    save();
+  }
+  function markedCount(bankId) {
+    return Object.keys(db.notes).filter((k) => {
+      if (k.indexOf(bankId + ':') !== 0) return false;
+      const n = db.notes[k];
+      return n && (n.star || (n.tags && n.tags.length));
+    }).length;
   }
   function bankStats(bank) {
     const atts = db.attempts.filter((a) => a.bankId === bank.id);
@@ -131,10 +167,12 @@
   }
 
   function render() {
+    if (browse) { renderBrowse(); return; }
     if (db.session) { renderQuiz(); return; }
     if (tab === 'wrong') renderWrong();
+    else if (tab === 'files') renderFiles();
     else if (tab === 'me') renderMe();
-    else renderHome();
+    else renderFiles();
   }
 
   // ── 首页 ─────────────────────────────────────────────────
@@ -164,7 +202,8 @@
       const rate = st.rate;
       html += '<div class="card">' +
         '<div class="bank-head"><div style="flex:1"><p class="bank-title">' + esc(b.title) + '</p>' +
-        '<div class="bank-meta">共 ' + st.total + ' 题 · 已做 ' + st.done + ' 题 · ' + (st.wrong ? '错题 ' + st.wrong : '暂无错题') + '</div></div>' +
+        '<div class="bank-meta">共 ' + st.total + ' 题 · 已做 ' + st.done + ' 题 · ' + (st.wrong ? '错题 ' + st.wrong : '暂无错题') +
+        (markedCount(b.id) ? ' · 标记 ' + markedCount(b.id) : '') + '</div></div>' +
         '<span class="pill">v' + (b.version || 1) + '</span></div>' +
         '<div class="bar"><i style="width:' + (st.total ? Math.round((st.done / st.total) * 100) : 0) + '%"></i></div>' +
         '<div class="stat-row"><span><b>' + rate + '%</b>正确率</span><span><b>' + st.attempts + '</b>答题记录</span></div>' +
@@ -173,9 +212,103 @@
           ? '<button class="btn primary" data-act="resume">继续上次（' + (db.session.idx + 1) + '/' + db.session.ids.length + '）</button>'
           : '<button class="btn primary" data-act="start" data-bank="' + b.id + '" data-mode="seq">顺序练习</button>') +
         '<button class="btn" data-act="start" data-bank="' + b.id + '" data-mode="random">随机 20 题</button>' +
+        '<button class="btn ghost" data-act="browse" data-bank="' + b.id + '">浏览整卷</button>' +
         (st.wrong ? '<button class="btn ghost" data-act="start" data-bank="' + b.id + '" data-mode="wrong">错题 ' + st.wrong + '</button>' : '') +
         '</div></div>';
     }
+    view.innerHTML = html;
+  }
+
+  // ── 整卷浏览 ─────────────────────────────────────────────────
+  function openBrowse(bankId) {
+    const bank = db.banks[bankId];
+    if (!bank || !bank.questions || !bank.questions.length) { toast('这个题库还没有题目'); return; }
+    if (db.session) {
+      if (!confirm('浏览整卷会退出当前练习（已答的记录会保存），继续？')) return;
+      db.session = null;
+      clearInterval(timer);
+      save();
+    }
+    browse = { bankId, onlyMarked: false };
+    renderBrowse();
+  }
+
+  function renderBrowse() {
+    const b = browse;
+    const bank = db.banks[b.bankId];
+    if (!bank) { browse = null; render(); return; }
+    const only = b.onlyMarked;
+    const notes = {};
+    (bank.questions || []).forEach((q) => { notes[q.id] = getNote(bank.id, q.id); });
+    const visible = (bank.questions || []).filter((q) => {
+      const n = notes[q.id] || {};
+      return !only || n.star || (n.tags && n.tags.length);
+    });
+    const stars = Object.keys(notes).filter((k) => notes[k].star).length;
+
+    let html = '<div class="browse-top"><button class="icon-btn" data-act="browse-exit">✕</button>' +
+      '<div class="grow"><div class="browse-title">' + esc(bank.title) + '</div>' +
+      '<div class="browse-sub">' + visible.length + ' / ' + (bank.questions || []).length + ' 题 · 标记 ' + stars + '</div></div>' +
+      '<button class="btn ghost small' + (only ? ' on' : '') + '" data-act="browse-filter">' + (only ? '看全部' : '只看标记') + '</button></div>';
+
+    if (!visible.length) {
+      html += '<div class="empty"><h2>还没有标记</h2><p>点题目右上角的星标，或者加一个知识点标签。</p>' +
+        '<button class="btn primary" data-act="browse-filter">看全部题目</button></div>';
+      view.innerHTML = html;
+      return;
+    }
+
+    let lastTopic = '__none';
+    let lastPaper = null;
+    (bank.questions || []).forEach((q, i) => {
+      const n = notes[q.id] || {};
+      if (only && !(n.star || (n.tags && n.tags.length))) return;
+      const topic = q.topic || '';
+      const topicName = topicTitle(bank, topic) || '未分类';
+      const paper = (q.tags || [])[0] || '';
+      if (topic !== lastTopic) {
+        if (lastPaper && paper && paper !== lastPaper) {
+          html += '<div class="paper-sep">' + esc(paper) + '</div>';
+        }
+        html += '<div class="section-head">' + esc(topicName) + '</div>';
+        lastTopic = topic;
+        lastPaper = paper || lastPaper;
+      }
+      const open = !!n.open;
+      const isChoice = q.type === 'single' || q.type === 'multiple';
+      const tags = (n.tags || []).slice();
+      html += '<div class="browse-q' + (n.star ? ' starred' : '') + '">' +
+        '<div class="browse-meta"><span class="num">' + (q.num || i + 1) + '</span>' +
+        '<span class="type">' + (TYPE_LABEL[q.type] || q.type) + '</span>' +
+        '<span class="grow"></span>' +
+        '<button class="star' + (n.star ? ' on' : '') + '" data-act="star" data-bank="' + bank.id + '" data-qid="' + q.id + '" title="标记">' +
+        (n.star ? '★' : '☆') + '</button></div>' +
+        '<div class="stem">' + esc(q.stem) + '</div>';
+
+      if (isChoice && q.options && q.options.length) {
+        html += '<div class="browse-opts">' + q.options.map((o) => {
+          const correct = open && (q.answer || []).indexOf(o.k) >= 0;
+          return '<div class="browse-opt' + (correct ? ' ok' : '') + '"><span class="k">' + esc(o.k) + '</span><span>' + esc(o.t) + '</span></div>';
+        }).join('') + '</div>';
+      }
+
+      if (open) {
+        html += '<div class="browse-answer"><div class="label">参考答案</div>' +
+          '<div class="body">' + esc((q.answer || []).join('\n') || '（题库未填参考答案）') +
+          (q.explain ? '\n\n' + esc(q.explain) : '') + '</div></div>';
+      } else {
+        html += '<div class="browse-actions"><button class="btn ghost small" data-act="reveal-answer" data-bank="' + bank.id + '" data-qid="' + q.id + '">查看答案</button></div>';
+      }
+
+      html += '<div class="tag-row">';
+      tags.forEach((t) => {
+        html += '<span class="tag">' + esc(t) + '<button data-act="untag" data-bank="' + bank.id + '" data-qid="' + q.id + '" data-tag="' + esc(t) + '">×</button></span>';
+      });
+      html += '<button class="tag-add" data-act="add-tag" data-bank="' + bank.id + '" data-qid="' + q.id + '">+ 知识点</button></div>';
+
+      html += '</div>';
+    });
+
     view.innerHTML = html;
   }
 
@@ -467,29 +600,64 @@
   // ── 错题本 ───────────────────────────────────────────────
   function renderWrong() {
     const bs = banks();
-    const total = Object.keys(db.wrong).length;
-    let html = '<div class="top"><h1>错题<span class="sub">' + total + ' 题</span></h1>' +
+    const wrongTotal = Object.keys(db.wrong).length;
+    const starTotal = Object.keys(db.notes).filter((k) => db.notes[k] && db.notes[k].star).length;
+    let html = '<div class="top"><h1>错题与收藏<span class="sub">错题 ' + wrongTotal + ' · 收藏 ' + starTotal + '</span></h1>' +
       '<button class="icon-btn" data-act="sync">↻</button></div>';
-    if (!total) {
-      html += '<div class="empty"><h2>没有错题</h2><p>连续答对 2 次会自动移出错题本。</p></div>';
+    if (!wrongTotal && !starTotal) {
+      html += '<div class="empty"><h2>这里还是空的</h2><p>做错的题会自动进来；在「浏览整卷」里点星标，也会收藏到这里。</p></div>';
+      if (bs.length) {
+        html += '<div class="card"><p class="bank-title" style="margin-bottom:4px">去题库里挑</p>';
+        bs.forEach((b) => {
+          html += '<div class="row"><span class="k">' + esc(b.title) + '</span>' +
+            '<button class="btn ghost" data-act="browse" data-bank="' + b.id + '">浏览</button></div>';
+        });
+        html += '</div>';
+      }
       view.innerHTML = html;
       return;
     }
     for (const bank of bs) {
       const keys = wrongKeysOfBank(bank.id);
-      if (!keys.length) continue;
+      const stars = starredKeysOfBank(bank.id);
+      if (!keys.length && !stars.length) continue;
       html += '<div class="card"><div class="bank-head"><div style="flex:1"><p class="bank-title">' + esc(bank.title) +
-        '</p><div class="bank-meta">' + keys.length + ' 道错题</div></div>' +
-        '<button class="btn ghost" data-act="start" data-bank="' + bank.id + '" data-mode="wrong">重练</button></div>';
-      for (const k of keys.slice(0, 30)) {
-        const qid = k.split(':')[1];
-        const q = bank.questions.find((x) => x.id === qid);
-        if (!q) continue;
-        const w = db.wrong[k];
-        html += '<div class="q-item"><div class="t">' + esc(q.stem.slice(0, 100)) + '</div>' +
-          '<div class="m"><span>' + esc(topicTitle(bank, q.topic)) + '</span><span class="w">错 ' + (w.count || 1) + ' 次</span></div></div>';
+        '</p><div class="bank-meta">' +
+        (keys.length ? '错题 ' + keys.length : '') +
+        (keys.length && stars.length ? ' · ' : '') +
+        (stars.length ? '收藏 ' + stars.length : '') +
+        '</div></div>' +
+        (keys.length ? '<button class="btn ghost" data-act="start" data-bank="' + bank.id + '" data-mode="wrong">重练</button>' : '') +
+        (stars.length ? '<button class="btn ghost" data-act="browse-marked" data-bank="' + bank.id + '">看收藏</button>' : '') +
+        (bank.questions && bank.questions.length ? '<button class="btn ghost" data-act="browse" data-bank="' + bank.id + '">浏览</button>' : '') +
+        '</div>';
+
+      if (keys.length) {
+        html += '<div class="sec-label">做错的</div>';
+        for (const k of keys.slice(0, 15)) {
+          const qid = k.split(':')[1];
+          const q = bank.questions.find((x) => x.id === qid);
+          if (!q) continue;
+          const w = db.wrong[k];
+          html += '<div class="q-item"><div class="t">' + esc(q.stem.slice(0, 100)) + '</div>' +
+            '<div class="m"><span>' + esc(topicTitle(bank, q.topic)) + '</span><span class="w">错 ' + (w.count || 1) + ' 次</span></div></div>';
+        }
+        if (keys.length > 15) html += '<div class="hint">只显示前 15 条，重练时会带上全部。</div>';
       }
-      if (keys.length > 30) html += '<div class="hint">只显示前 30 条，重练时会带上全部。</div>';
+
+      if (stars.length) {
+        html += '<div class="sec-label">收藏的</div>';
+        for (const k of stars.slice(0, 15)) {
+          const qid = k.split(':')[1];
+          const q = bank.questions.find((x) => x.id === qid);
+          if (!q) continue;
+          const n = db.notes[k] || {};
+          html += '<div class="q-item"><div class="t">' + esc(q.stem.slice(0, 100)) + '</div>' +
+            '<div class="m"><span>' + esc(topicTitle(bank, q.topic)) + '</span><span class="star">★ 收藏' +
+            (n.tags && n.tags.length ? ' · ' + esc(n.tags.slice(0, 2).join(' / ')) : '') + '</span></div></div>';
+        }
+        if (stars.length > 15) html += '<div class="hint">只显示前 15 条，点「看收藏」可以看全部。</div>';
+      }
       html += '</div>';
     }
     view.innerHTML = html;
@@ -503,6 +671,13 @@
     } catch (e) { return '未配置'; }
   }
 
+  function appVersion() {
+    try {
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.0.2';
+    } catch (e) {}
+    return '0.0.2';
+  }
+
   function renderMe() {
     const all = db.attempts;
     const correct = all.filter((a) => a.correct).length;
@@ -514,10 +689,13 @@
     let html = '<div class="top"><h1>我的</h1></div>' +
       '<div class="card">' +
       '<div class="row"><span class="k">服务器</span><span class="v" style="max-width:52%;text-align:right;word-break:break-all">' + esc(serverLabel()) + '</span></div>' +
+      '<div class="row"><span class="k">应用版本</span><span class="v">' + esc(appVersion()) +
+      (updateInfo && updateInfo.hasUpdate ? ' · <b style="color:var(--green)">可更新 ' + esc(updateInfo.tag) + '</b>' : '') + '</span></div>' +
       '<div class="row"><span class="k">缓存题库</span><span class="v">' + bs.length + ' 个 · ' + totalQ + ' 题</span></div>' +
       '<div class="row"><span class="k">累计做题</span><span class="v">' + all.length + ' 题 · 正确率 ' + (all.length ? Math.round((correct / all.length) * 100) : 0) + '%</span></div>' +
       '<div class="row"><span class="k">练习天数</span><span class="v">' + Object.keys(days).length + ' 天</span></div>' +
       '<div class="actions" style="margin-top:12px">' +
+      '<button class="btn" data-act="check-update">检查更新</button>' +
       '<button class="btn" data-act="edit-server">改服务器地址</button>' +
       '<button class="btn ghost" data-act="sync">同步题库</button></div></div>';
 
@@ -529,8 +707,958 @@
       '<div class="hint">答题记录会尝试同步到服务器；离线时留在本机，联网后补传。</div>' +
       '<div class="actions"><button class="btn danger" data-act="clear">清空本地数据</button></div></div>';
 
-    html += '<div class="hint" style="text-align:center;margin-top:20px">QuizBook 0.0.1 · 手机刷题</div>';
+    html += '<div class="hint" style="text-align:center;margin-top:20px">QuizBook ' + esc(appVersion()) + ' · 手机刷题</div>';
     view.innerHTML = html;
+  }
+
+  // ── 资料库 ───────────────────────────────────────────────
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+  function fmtDate(s) {
+    if (!s) return '';
+    const d = String(s).slice(0, 10);
+    return d.slice(5).replace('-', '/');
+  }
+  function extLabel(f) {
+    const e = (f.ext || '').replace('.', '').toUpperCase();
+    if (['PNG', 'JPG', 'JPEG', 'WEBP', 'GIF'].indexOf(e) >= 0) return '图片';
+    return e || '文件';
+  }
+  function fileView(f) {
+    const e = db.fileEdits[f.id] || {};
+    return Object.assign({}, f, {
+      name: e.name != null ? e.name : f.name,
+      category: e.category != null ? e.category : f.category,
+      note: e.note != null ? e.note : f.note,
+      _pending: !!(e.name != null || e.category != null || e.note != null),
+    });
+  }
+  function fileCategories() {
+    const set = ['期末试卷', '模拟卷', '复习资料', '错题整理', '课堂笔记', '待分类'];
+    db.filesCache.forEach((f) => { if (f.category && set.indexOf(f.category) < 0) set.push(f.category); });
+    return set;
+  }
+  function fileUrl(f) { return QB.fileUrl('/api/v1/files/' + f.id + (f._marked ? '/marked' : '/raw')); }
+
+  async function syncFiles(quiet) {
+    try {
+      const [active, trash] = await Promise.all([
+        QB.api('/files'),
+        QB.api('/files?trash=1'),
+      ]);
+      db.filesCache = (active && active.files) || [];
+      db.trashCache = (trash && trash.files) || [];
+      save();
+      if (tab === 'files') renderFiles();
+      return true;
+    } catch (e) {
+      if (!quiet) toast('连不上服务器：' + e.message);
+      return false;
+    }
+  }
+
+  function renderFiles() {
+    if (fileTrashMode) { renderTrash(); return; }
+    const cats = fileCategories();
+    const q = fileQuery.trim().toLowerCase();
+    let list = db.filesCache.map(fileView);
+    if (fileCategory) list = list.filter((f) => f.category === fileCategory);
+    if (q) {
+      list = list.filter((f) => [f.name, f.code, f.category, (f.tags || []).join(' '), f.note]
+        .join(' ').toLowerCase().includes(q));
+    }
+
+    const trashN = db.trashCache.length;
+    let html = '<div class="top"><h1>资料库<span class="sub">' + db.filesCache.length + ' 个文件</span></h1>' +
+      '<div class="actions">' +
+      (trashN ? '<button class="btn ghost small" data-act="open-trash">垃圾站 ' + trashN + '</button>' : '') +
+      '<button class="icon-btn" data-act="sync-files" title="刷新">↻</button>' +
+      '<button class="icon-btn" data-act="upload-file" title="上传">＋</button></div></div>' +
+      '<div class="file-search"><input id="fileSearch" class="text" placeholder="搜文件名、编号、分类、知识点" value="' + esc(fileQuery) + '"></div>' +
+      '<div class="chip-row"><button class="chip' + (fileCategory ? '' : ' on') + '" data-act="file-cat" data-cat="">全部</button>';
+    cats.forEach((c) => {
+      html += '<button class="chip' + (fileCategory === c ? ' on' : '') + '" data-act="file-cat" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
+    });
+    html += '</div>';
+
+    if (!list.length) {
+      html += '<div class="empty"><h2>' + (db.filesCache.length ? '没有匹配的文件' : '资料库还是空的') + '</h2>' +
+        '<p>' + (db.filesCache.length ? '换个关键词或分类试试。' : '上传 Word、PDF 或相册里的照片，<br>每个文件会自动拿一个编号。') + '</p>' +
+        '<button class="btn primary" data-act="upload-file">上传第一个文件</button></div>';
+      view.innerHTML = html;
+      return;
+    }
+
+    html += '<div class="file-list">';
+    list.forEach((f) => {
+      html += '<div class="file-card" data-act="file-view" data-id="' + f.id + '">' +
+        '<div class="file-code">' + esc(f.code || '') + '</div>' +
+        '<div class="grow"><div class="file-name">' + esc(f.name) + '</div>' +
+        '<div class="file-meta">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · ' + esc(f.category || '未分类') +
+        ' · ' + fmtDate(f.updatedAt) + (f.marked ? ' · <b class="pending">有批注版</b>' : '') +
+        (f._pending ? ' · <b class="pending">未上传修改</b>' : '') + '</div></div>' +
+        '<button class="file-more" data-act="file-detail" data-id="' + f.id + '" title="文件信息与更多操作">⋯</button>' +
+        '<span class="file-ext">' + extLabel(f) + '</span></div>';
+    });
+    html += '</div><div class="hint" style="text-align:center;margin-top:14px">点文件直接查看；右侧「⋯」看文件信息、替换或删除。</div>';
+    view.innerHTML = html;
+  }
+
+  function renderTrash() {
+    const list = db.trashCache;
+    let html = '<div class="top"><h1>垃圾站<span class="sub">' + list.length + ' 个文件</span></h1>' +
+      '<button class="btn ghost small" data-act="close-trash">返回资料</button></div>' +
+      '<div class="hint" style="margin:0 0 12px">删除的文件先放这里，不占资料库列表，也不会立刻删原件。确认不要了再「彻底删除」。</div>';
+    if (!list.length) {
+      html += '<div class="empty"><h2>垃圾站是空的</h2><p>删除文件后会先出现在这里，可以还原。</p></div>';
+      view.innerHTML = html;
+      return;
+    }
+    html += '<div class="file-list">';
+    list.forEach((f) => {
+      html += '<div class="file-card trash-card">' +
+        '<div class="file-code">' + esc(f.code || '') + '</div>' +
+        '<div class="grow"><div class="file-name">' + esc(f.name) + '</div>' +
+        '<div class="file-meta">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · ' + esc(f.category || '未分类') +
+        ' · 删除于 ' + fmtDate(f.trashedAt) + '</div>' +
+        '<div class="actions" style="margin-top:8px">' +
+        '<button class="btn small" data-act="restore-file" data-id="' + f.id + '">还原</button>' +
+        '<button class="btn ghost danger small" data-act="purge-file" data-id="' + f.id + '">彻底删除</button>' +
+        '</div></div></div>';
+    });
+    html += '</div>';
+    view.innerHTML = html;
+  }
+
+  function openFileDetail(id) {
+    const raw = db.filesCache.find((f) => f.id === id);
+    if (!raw) return;
+    const f = fileView(raw);
+    const peers = db.filesCache.filter((x) => x.id !== id && x.category === f.category).slice(0, 8);
+    const related = peers.length
+      ? '<div class="related-index"><div class="label">同分类资料 · ' + esc(f.category || '未分类') + '</div><div class="chip-row">' +
+        peers.map((x) => '<button class="chip" data-act="file-view" data-id="' + x.id + '">' + esc(x.code) + ' ' + esc(x.name) + '</button>').join('') +
+        '</div></div>'
+      : '';
+    let preview = '';
+    const ext = (f.ext || '').toLowerCase();
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].indexOf(ext) >= 0) {
+      preview = '<img class="file-preview" src="' + esc(fileUrl(f)) + '" alt="' + esc(f.name) + '">';
+    }
+    openModal('<div class="detail-head"><h3>' + esc(f.code) + ' · ' + esc(f.name) + '</h3>' +
+      '<button class="icon-btn" data-act="close-modal" title="关闭">✕</button></div>' +
+      '<div class="sub">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · v' + (f.version || 1) +
+      ' · ' + fmtDate(f.updatedAt) + (f._pending ? ' · 有本地未上传的修改' : '') + '</div>' +
+      preview +
+      (f.note ? '<div class="browse-answer" style="margin-top:10px"><div class="label">备注</div><div class="body">' + esc(f.note) + '</div></div>' : '') +
+      related +
+      '<div class="actions" style="margin-top:12px">' +
+      '<button class="btn primary" data-act="view-file" data-id="' + f.id + '">查看 / 批注</button>' +
+      (f.marked ? '<button class="btn" data-act="open-marked" data-id="' + f.id + '">查看批注版</button>' : '') +
+      '<button class="btn ghost small" data-act="replace-file" data-id="' + f.id + '">替换文件</button>' +
+      '<button class="btn ghost danger small" data-act="delete-file" data-id="' + f.id + '">移入垃圾站</button></div>' +
+      '<details class="edit-box"><summary>改名称 / 分类 / 备注</summary>' +
+      '<div class="label" style="margin-top:8px">改完先存在本机，点「上传修改」才写回服务器</div>' +
+      '<input class="text" id="feName" value="' + esc(f.name) + '" placeholder="文件名">' +
+      '<input class="text" id="feCat" value="' + esc(f.category || '') + '" placeholder="分类">' +
+      '<textarea class="text" id="feNote" rows="3" placeholder="备注 / 修订说明">' + esc(f.note || '') + '</textarea>' +
+      '<div class="actions"><button class="btn" data-act="save-local-edit" data-id="' + f.id + '">只保存到本机</button>' +
+      '<button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">上传修改</button></div></details>');
+  }
+
+  function readFileEditForm() {
+    return {
+      name: ($('feName') && $('feName').value || '').trim(),
+      category: ($('feCat') && $('feCat').value || '').trim(),
+      note: ($('feNote') && $('feNote').value || '').trim(),
+    };
+  }
+
+  async function uploadFile(file, replaceId, presetCategory, deferSync) {
+    if (!file) return false;
+    if (file.size > 25 * 1024 * 1024) { toast(file.name + ' 超过 25MB'); return false; }
+    let cat = presetCategory || '待分类';
+    if (!replaceId && !presetCategory) {
+      const input = prompt('放到哪个分类？（期末试卷 / 模拟卷 / 复习资料 / 自定义）', '待分类');
+      if (input == null) return false;
+      cat = input.trim() || '待分类';
+    }
+    toast('正在上传…');
+    try {
+      const data = await fileToBase64(file);
+      const body = { name: file.name, data, category: cat, userId: 'u1', visibility: 'public' };
+      if (replaceId) {
+        body.id = replaceId;
+        const old = db.filesCache.find((f) => f.id === replaceId);
+        if (old) { body.category = old.category; body.tags = old.tags; body.note = old.note; }
+      }
+      const r = await QB.api('/files', { method: 'POST', body });
+      if (r && r.file) {
+        const idx = db.filesCache.findIndex((f) => f.id === r.file.id);
+        if (idx >= 0) db.filesCache[idx] = r.file; else db.filesCache.push(r.file);
+        delete db.fileEdits[r.file.id];
+        save();
+      }
+      toast(replaceId ? '已替换，版本 +1' : '上传成功');
+      replaceFileId = null;
+      closeModal();
+      if (!deferSync) {
+        await syncFiles(true);
+        if (tab === 'files') renderFiles();
+      }
+      return true;
+    } catch (e) {
+      toast('上传失败：' + e.message);
+      return false;
+    }
+  }
+
+  // ── 内置查看器：上下连续阅读 + 轻量侧栏批注 ───────────────
+  function marksForPage(page) {
+    if (!viewer) return [];
+    const k = String(page || viewer.page || 1);
+    if (!viewer.marks.pages[k]) viewer.marks.pages[k] = [];
+    return viewer.marks.pages[k];
+  }
+
+  function viewerPageMarks() { return marksForPage(viewer ? viewer.page : 1); }
+
+  function redrawPageMarks(page) {
+    if (!viewer) return;
+    const c = document.querySelector('#viewerPages .mark-canvas[data-page="' + page + '"]');
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+    (viewer.marks.pages[String(page)] || []).forEach((o) => drawMarkObj(ctx, c.width, c.height, o));
+  }
+
+  function redrawMarks(page) {
+    if (!viewer) return;
+    if (page != null) { redrawPageMarks(page); return; }
+    Array.prototype.forEach.call(document.querySelectorAll('#viewerPages .mark-canvas'), (c) => {
+      redrawPageMarks(Number(c.getAttribute('data-page')));
+    });
+  }
+
+  function openViewer(id, opts) {
+    const f = db.filesCache.find((x) => x.id === id);
+    if (!f) return;
+    const marked = !!(opts && opts.marked && f.marked);
+    const vf = marked ? Object.assign({}, f, {
+      _marked: true,
+      name: f.marked.name || f.name,
+      ext: f.marked.ext || f.ext,
+    }) : f;
+    const ext = (vf.ext || '').toLowerCase();
+    let type = 'other';
+    if (['.pdf'].includes(ext)) type = 'pdf';
+    else if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) type = 'image';
+    else if (['.docx'].includes(ext)) type = 'docx';
+    if (type === 'other') {
+      toast('这种格式需要外部应用打开；PDF / 图片 / docx 可直接在资料库查看');
+      openExternalFile(f);
+      return;
+    }
+    const saved = marked ? {} : (db.fileMarks[id] || {});
+    viewer = {
+      fileId: id,
+      file: vf,
+      marked,
+      type,
+      page: 1,
+      pageCount: 1,
+      tool: '',
+      annotating: false,
+      showMarks: true,
+      marks: { pages: JSON.parse(JSON.stringify(saved.pages || {})), note: saved.note || '' },
+      drawing: null,
+      pdf: null,
+      observer: null,
+      scrollHandler: null,
+      selectionHandler: null,
+      lastEditPage: 1,
+      selectionText: '',
+    };
+    buildViewerShell();
+    loadViewer();
+  }
+
+  function buildViewerShell() {
+    const f = viewer.file;
+    const readonly = viewer.marked;
+    const editable = !readonly;
+    const drawable = editable && (viewer.type === 'pdf' || viewer.type === 'image');
+    let side = '';
+    if (editable) {
+      side += '<button class="vside" data-act="viewer-panel" title="打开批注侧栏"><span class="vside-ico">✎</span><span>批注</span></button>';
+      if (drawable) {
+        side += '<button class="vside" data-act="viewer-eye" id="eyeBtn"><span class="vside-ico">◉</span><span id="eyeLabel">标注</span></button>';
+        side += '<button class="vside" data-act="viewer-undo"><span class="vside-ico">↶</span><span>撤销</span></button>';
+      }
+    }
+    side = side ? '<div class="viewer-side">' + side + '</div>' : '';
+
+    let panel = '';
+    if (editable) {
+      const tools = drawable
+        ? '<div class="annot-tools">' +
+          '<button class="vtool" data-act="vtool" data-tool="pen">画笔</button>' +
+          '<button class="vtool" data-act="vtool" data-tool="high">高亮</button>' +
+          '<button class="vtool" data-act="vtool" data-tool="text">文字</button>' +
+          '<button class="vtool" data-act="vtool" data-tool="erase">橡皮</button></div>' +
+          '<div class="annot-actions">' +
+          '<button class="vtool" data-act="viewer-undo">撤销</button>' +
+          '<button class="vtool" data-act="viewer-clear">清空本页</button>' +
+          '<button class="vtool" data-act="viewer-clear-all">清空全部</button></div>' +
+          '<div class="annot-list" id="annotList"></div>'
+        : '<div class="annot-tip">长按正文选中文字，可复制，或加入下方旁注。正文是只读排版。</div>';
+      panel = '<aside class="annot-panel hidden" id="annotPanel">' +
+        '<div class="annot-head"><b>批注</b><button class="icon-btn" data-act="viewer-panel">✕</button></div>' +
+        (drawable ? '<div class="annot-status"><span id="annotCount">0</span> 处笔迹 · 自动存在本机</div>' : '<div class="annot-status">旁注自动存在本机</div>') +
+        tools +
+        '<div class="annot-note-label">' + (viewer.type === 'docx' ? '整份 Word 的旁注' : '整份文件的文字批注') + '</div>' +
+        '<textarea id="vmNote" class="text" rows="3" placeholder="' + (viewer.type === 'docx' ? '写点说明或摘录…' : '写点文字批注…') + '">' + esc(viewer.marks.note || '') + '</textarea>' +
+        '<button class="btn primary small" data-act="viewer-done" style="margin-top:8px">完成</button></aside>';
+    }
+
+    $('viewer').innerHTML =
+      '<div class="viewer-bar"><button class="icon-btn" data-act="viewer-close">✕</button>' +
+      '<div class="grow"><div class="viewer-title">' + esc(f.code || '') + ' · ' + esc(f.name) + '</div>' +
+      '<div class="viewer-sub" id="viewerSub"></div></div>' +
+      (readonly ? '' : '<button class="btn primary small" data-act="viewer-upload">' + (viewer.type === 'docx' ? '保存旁注' : '保存副本') + '</button>') +
+      '<button class="icon-btn" data-act="viewer-more" title="更多">⋯</button></div>' +
+      '<div class="viewer-main"><div class="viewer-stage" id="viewerStage"><div class="viewer-pages" id="viewerPages"></div></div>' +
+      side + panel +
+      '<div class="viewer-menu hidden" id="viewerMenu">' +
+      '<button data-act="open-file" data-id="' + esc(f.id) + '">用其他应用打开</button>' +
+      '<button data-act="viewer-detail" data-id="' + esc(f.id) + '">文件信息与替换</button>' +
+      (viewer.marked ? '<button data-act="viewer-switch" data-id="' + esc(f.id) + '" data-to="original">查看原始文件</button>'
+        : (f.marked ? '<button data-act="viewer-switch" data-id="' + esc(f.id) + '" data-to="marked">查看批注副本</button>' : '')) +
+      '</div>' +
+      (viewer.type === 'docx' && editable
+        ? '<div class="docx-sel hidden" id="docxSel"><span id="docxSelText">已选中文字</span>' +
+          '<button data-act="docx-copy">复制</button><button data-act="docx-note">加入旁注</button></div>'
+        : '') +
+      '</div>';
+    $('viewer').classList.remove('hidden');
+    refreshAnnotUI();
+  }
+
+  function updateViewerSub() {
+    if (!viewer) return;
+    const el = $('viewerSub');
+    if (!el) return;
+    if (viewer.marked) { el.textContent = '批注版 · 只读 · 上下滑动'; return; }
+    if (viewer.type === 'pdf') el.textContent = '第 ' + viewer.page + ' / ' + viewer.pageCount + ' 页 · 上下滑动';
+    else if (viewer.type === 'image') el.textContent = '图片 · 上下滑动查看';
+    else el.textContent = 'Word · 长按选中文字 · 旁注自动存本机';
+    if (viewer.type !== 'docx') el.textContent += ' · 批注自动存本机';
+  }
+
+  function refreshAnnotUI() {
+    if (!viewer) return;
+    const eye = $('eyeLabel');
+    if (eye) eye.textContent = viewer.showMarks ? '标注' : '已隐藏';
+    let total = 0;
+    Object.keys(viewer.marks.pages).forEach((k) => { total += (viewer.marks.pages[k] || []).length; });
+    const cnt = $('annotCount');
+    if (cnt) cnt.textContent = String(total);
+    $('viewer').classList.toggle('marks-hidden', !viewer.showMarks);
+    $('viewer').classList.toggle('annotating', !!viewer.annotating && !viewer.marked);
+    Array.prototype.forEach.call(document.querySelectorAll('#viewer .vtool[data-tool]'), (b) => {
+      b.classList.toggle('on', b.getAttribute('data-tool') === viewer.tool);
+    });
+    renderAnnotList();
+    updateViewerSub();
+  }
+
+  function renderAnnotList() {
+    const box = $('annotList');
+    if (!box || !viewer) return;
+    const rows = Object.keys(viewer.marks.pages)
+      .map((k) => ({ page: Number(k), n: (viewer.marks.pages[k] || []).length }))
+      .filter((x) => x.n > 0)
+      .sort((a, b) => a.page - b.page);
+    box.innerHTML = rows.length
+      ? rows.map((x) => '<button class="annot-item" data-act="goto-page" data-page="' + x.page + '"><span>第 ' + x.page + ' 页</span><em>' + x.n + ' 处</em></button>').join('')
+      : '<div class="annot-empty">还没有笔迹。选「画笔 / 高亮」后在页面里写。</div>';
+  }
+
+  function toggleViewerPanel(force) {
+    if (!viewer) return;
+    const panel = $('annotPanel');
+    if (!panel) return;
+    const open = typeof force === 'boolean' ? force : panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !open);
+    if (!open && viewer.annotating) { viewer.tool = ''; viewer.annotating = false; }
+    refreshAnnotUI();
+  }
+
+  function toggleViewerMarks() {
+    if (!viewer) return;
+    viewer.showMarks = !viewer.showMarks;
+    if (!viewer.showMarks) { viewer.annotating = false; viewer.tool = ''; }
+    refreshAnnotUI();
+    toast(viewer.showMarks ? '已显示批注' : '已隐藏批注，原件内容不受影响');
+  }
+
+  function setViewerTool(tool) {
+    if (!viewer || viewer.marked) return;
+    viewer.tool = tool;
+    viewer.annotating = !!tool;
+    if (tool && !viewer.showMarks) viewer.showMarks = true;
+    refreshAnnotUI();
+    if (tool) toast(tool === 'pen' ? '画笔：直接在页面上写' : tool === 'high' ? '高亮：划重点' : tool === 'text' ? '文字：点页面输入' : '橡皮：点笔迹删除');
+  }
+
+  function onViewerScroll() {
+    if (!viewer || viewer.type !== 'pdf') return;
+    const stage = $('viewerStage');
+    if (!stage) return;
+    const at = stage.scrollTop + stage.clientHeight * 0.35;
+    let cur = viewer.page;
+    Array.prototype.forEach.call(stage.querySelectorAll('.pdf-page'), (s) => {
+      if (s.offsetTop <= at) cur = Number(s.getAttribute('data-page'));
+    });
+    if (cur !== viewer.page) { viewer.page = cur; updateViewerSub(); }
+  }
+
+  function goToPage(n) {
+    if (!viewer) return;
+    const shell = document.querySelector('#viewerPages .pdf-page[data-page="' + n + '"]');
+    const stage = $('viewerStage');
+    if (!shell || !stage) return;
+    stage.scrollTo({ top: Math.max(0, shell.offsetTop - 12), behavior: 'smooth' });
+    viewer.page = Number(n);
+    updateViewerSub();
+  }
+
+  async function loadViewer() {
+    const f = viewer.file;
+    const pages = $('viewerPages');
+    try {
+      if (viewer.type === 'image') {
+        await loadImageViewer(f, pages);
+      } else if (viewer.type === 'pdf') {
+        await loadPdfViewer(f, pages);
+      } else if (viewer.type === 'docx') {
+        await loadDocxViewer(f, pages);
+      }
+    } catch (e) {
+      if (pages) pages.innerHTML = '<div class="viewer-error">打不开这个文件：' + esc(e.message) + '</div>';
+    }
+    updateViewerSub();
+  }
+
+  async function loadPdfViewer(f, pages) {
+    if (!window.pdfjsLib) throw new Error('PDF 组件没加载');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'js/vendor/pdf.worker.min.js';
+    pages.innerHTML = '<div class="viewer-loading">正在打开 PDF…</div>';
+    const res = await fetch(fileUrl(f));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const buf = await res.arrayBuffer();
+    viewer.pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+    viewer.pageCount = viewer.pdf.numPages;
+    const first = await viewer.pdf.getPage(1);
+    const vp1 = first.getViewport({ scale: 1 });
+    let html = '';
+    for (let i = 1; i <= viewer.pageCount; i++) {
+      html += '<div class="pdf-page page-wrap" data-page="' + i + '" style="aspect-ratio:' + vp1.width + ' / ' + vp1.height + '">' +
+        '<canvas class="base-canvas"></canvas><canvas class="mark-canvas" data-page="' + i + '"></canvas>' +
+        '<span class="page-no">' + i + '</span></div>';
+    }
+    pages.innerHTML = html;
+    const stage = $('viewerStage');
+    viewer.observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        const shell = entry.target;
+        if (entry.isIntersecting) renderPdfPageAt(Number(shell.getAttribute('data-page')), shell);
+        else unloadPdfPage(shell);
+      });
+    }, { root: stage, rootMargin: '1000px 0px' });
+    Array.prototype.forEach.call(pages.querySelectorAll('.pdf-page'), (s) => viewer.observer.observe(s));
+    viewer.scrollHandler = onViewerScroll;
+    stage.addEventListener('scroll', viewer.scrollHandler, { passive: true });
+    await renderPdfPageAt(1);
+  }
+
+  function unloadPdfPage(shell) {
+    if (!viewer || viewer.drawing || !shell || shell.dataset.rendered !== '1') return;
+    const base = shell.querySelector('.base-canvas');
+    const mark = shell.querySelector('.mark-canvas');
+    if (base) { base.width = 1; base.height = 1; }
+    if (mark) { mark.width = 1; mark.height = 1; }
+    shell.dataset.rendered = '';
+    shell.classList.remove('rendered');
+  }
+
+  async function renderPdfPageAt(n, shell) {
+    if (!viewer || !viewer.pdf) return;
+    shell = shell || document.querySelector('#viewerPages .pdf-page[data-page="' + n + '"]');
+    if (!shell || shell.dataset.rendered === '1' || shell.dataset.rendering === '1') return;
+    shell.dataset.rendering = '1';
+    try {
+      const page = await viewer.pdf.getPage(n);
+      if (!viewer) return;
+      const base = shell.querySelector('.base-canvas');
+      const mark = shell.querySelector('.mark-canvas');
+      if (!base || !mark) return;
+      const vp1 = page.getViewport({ scale: 1 });
+      const avail = Math.max(240, Math.min(820, $('viewerPages').clientWidth || 820));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const scale = (avail / vp1.width) * dpr;
+      const vp = page.getViewport({ scale });
+      base.width = Math.floor(vp.width);
+      base.height = Math.floor(vp.height);
+      base.style.width = '100%';
+      const ctx = base.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, base.width, base.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      if (!viewer) return;
+      mark.width = base.width;
+      mark.height = base.height;
+      shell.dataset.rendered = '1';
+      shell.classList.add('rendered');
+      setupMarkCanvas(mark, n);
+      redrawPageMarks(n);
+    } finally {
+      if (shell) shell.dataset.rendering = '';
+    }
+  }
+
+  async function loadImageViewer(f, pages) {
+    const res = await fetch(fileUrl(f));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = Math.min(img.naturalWidth, 2200);
+          const h = Math.round(img.naturalHeight * w / img.naturalWidth);
+          pages.innerHTML = '<div class="page-wrap image-page" data-page="1">' +
+            '<canvas class="base-canvas"></canvas><canvas class="mark-canvas" data-page="1"></canvas></div>';
+          const base = pages.querySelector('.base-canvas');
+          const mark = pages.querySelector('.mark-canvas');
+          base.width = w; base.height = h;
+          base.style.width = '100%';
+          const ctx = base.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          mark.width = w; mark.height = h;
+          viewer.page = 1; viewer.pageCount = 1;
+          setupMarkCanvas(mark, 1);
+          redrawPageMarks(1);
+          URL.revokeObjectURL(objUrl);
+          resolve();
+        } catch (e) { reject(e); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(objUrl); reject(new Error('图片加载失败')); };
+      img.src = objUrl;
+    });
+  }
+
+  async function loadDocxViewer(f, pages) {
+    if (!window.mammoth) throw new Error('Word 组件没加载');
+    pages.innerHTML = '<div class="viewer-loading">正在打开 Word…</div>';
+    const res = await fetch(fileUrl(f));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const buf = await res.arrayBuffer();
+    const out = await mammoth.convertToHtml({ arrayBuffer: buf });
+    pages.innerHTML = '<div class="docx-body">' + out.value + '</div>';
+    viewer.page = 1; viewer.pageCount = 1;
+    viewer.selectionHandler = onDocxSelection;
+    document.addEventListener('selectionchange', viewer.selectionHandler);
+  }
+
+  function setupMarkCanvas(mark, page) {
+    if (!mark) return;
+    if (viewer && viewer.marked) { mark.style.pointerEvents = 'none'; return; }
+    mark.onpointerdown = function (e) {
+      if (!viewer || !viewer.annotating) return;
+      viewer.page = page;
+      viewer.lastEditPage = page;
+      const p = eventPoint(e, mark);
+      if (viewer.tool === 'text') {
+        const t = (prompt('写点什么？') || '').trim();
+        if (!t) return;
+        marksForPage(page).push({ type: 'text', x: p[0], y: p[1], text: t, size: 0.04, color: '#1d2a24' });
+        redrawPageMarks(page); saveViewerMarks();
+        e.preventDefault();
+        return;
+      }
+      if (viewer.tool === 'erase') {
+        eraseAt(page, p[0], p[1], mark.width, mark.height);
+        e.preventDefault();
+        return;
+      }
+      const o = viewer.tool === 'high'
+        ? { type: 'high', color: '#f0b429', width: 0.022, points: [p] }
+        : { type: 'pen', color: '#c0483c', width: 0.0035, points: [p] };
+      viewer.drawing = { obj: o, page, canvas: mark };
+      marksForPage(page).push(o);
+      try { mark.setPointerCapture(e.pointerId); } catch (err) {}
+      redrawPageMarks(page);
+      e.preventDefault();
+    };
+    mark.onpointermove = function (e) {
+      if (!viewer || !viewer.drawing || !viewer.drawing.canvas) return;
+      const p = eventPoint(e, viewer.drawing.canvas);
+      const pts = viewer.drawing.obj.points;
+      const last = pts[pts.length - 1];
+      if (Math.abs(p[0] - last[0]) < 0.0005 && Math.abs(p[1] - last[1]) < 0.0005) return;
+      pts.push(p);
+      const cv = viewer.drawing.canvas;
+      drawSegment(cv.getContext('2d'), cv.width, cv.height, viewer.drawing.obj, last, p);
+      e.preventDefault();
+    };
+    mark.onpointerup = function (e) {
+      if (!viewer) return;
+      viewer.drawing = null;
+      saveViewerMarks();
+      e.preventDefault();
+    };
+    mark.onpointercancel = function () { if (viewer) { viewer.drawing = null; saveViewerMarks(); } };
+  }
+
+  function eventPoint(e, canvas) {
+    const r = canvas.getBoundingClientRect();
+    return [
+      Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+      Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+    ];
+  }
+
+  function drawSegment(ctx, w, h, o, a, b) {
+    ctx.save();
+    ctx.globalAlpha = o.type === 'high' ? 0.35 : 1;
+    ctx.strokeStyle = o.color;
+    ctx.lineWidth = Math.max(1, o.width * w);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(a[0] * w, a[1] * h);
+    ctx.lineTo(b[0] * w, b[1] * h);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawMarkObj(ctx, w, h, o) {
+    if (o.type === 'text') {
+      ctx.save();
+      ctx.fillStyle = o.color || '#1d2a24';
+      ctx.font = Math.max(11, o.size * h) + 'px -apple-system, "PingFang SC", sans-serif';
+      ctx.textBaseline = 'top';
+      ctx.fillText(o.text, o.x * w, o.y * h);
+      ctx.restore();
+      return;
+    }
+    const pts = o.points || [];
+    for (let i = 1; i < pts.length; i++) drawSegment(ctx, w, h, o, pts[i - 1], pts[i]);
+    if (pts.length === 1) drawSegment(ctx, w, h, o, pts[0], pts[0]);
+  }
+
+  function eraseAt(page, x, y, w, h) {
+    const objs = marksForPage(page);
+    for (let i = objs.length - 1; i >= 0; i--) {
+      if (hitObject(objs[i], x, y, w, h)) {
+        objs.splice(i, 1);
+        redrawPageMarks(page); saveViewerMarks();
+        return;
+      }
+    }
+    toast('这里没有可擦的笔迹');
+  }
+
+  function hitObject(o, x, y, w, h) {
+    if (o.type === 'text') {
+      const tw = (o.text || '').length * o.size * 0.6;
+      const th = o.size * 1.4;
+      return x >= o.x && x <= o.x + tw && y >= o.y && y <= o.y + th;
+    }
+    const pts = o.points || [];
+    const px = x * w, py = y * h;
+    for (let i = 1; i < pts.length; i++) {
+      const ax = pts[i - 1][0] * w, ay = pts[i - 1][1] * h;
+      const bx = pts[i][0] * w, by = pts[i][1] * h;
+      if (distToSeg(px, py, ax, ay, bx, by) < 14) return true;
+    }
+    return false;
+  }
+
+  function distToSeg(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay;
+    if (dx === 0 && dy === 0) return Math.hypot(px - ax, py - ay);
+    let t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  }
+
+  function saveViewerMarks() {
+    if (!viewer || viewer.marked) return;
+    const noteEl = $('vmNote');
+    const note = noteEl ? noteEl.value : (viewer.marks.note || '');
+    viewer.marks.note = note;
+    const copy = {};
+    Object.keys(viewer.marks.pages).forEach((k) => {
+      if ((viewer.marks.pages[k] || []).length) copy[k] = viewer.marks.pages[k];
+    });
+    if (note.trim() || Object.keys(copy).length) {
+      db.fileMarks[viewer.fileId] = { pages: copy, note, updatedAt: new Date().toISOString() };
+    } else {
+      delete db.fileMarks[viewer.fileId];
+    }
+    save();
+    refreshAnnotUI();
+  }
+
+  function undoViewerMarks() {
+    if (!viewer || viewer.marked) return;
+    const p = viewer.lastEditPage || viewer.page;
+    const arr = viewer.marks.pages[String(p)] || [];
+    if (!arr.length) { toast('第 ' + p + ' 页没有可撤销的批注'); return; }
+    arr.pop();
+    redrawPageMarks(p);
+    saveViewerMarks();
+    toast('已撤销第 ' + p + ' 页的最后一处批注');
+  }
+
+  function clearViewerPage() {
+    if (!viewer || viewer.marked) return;
+    const p = viewer.page;
+    if (!confirm('清空第 ' + p + ' 页的批注？原件内容不会动。')) return;
+    viewer.marks.pages[String(p)] = [];
+    redrawPageMarks(p);
+    saveViewerMarks();
+    toast('已清空本页批注');
+  }
+
+  function clearViewerAll() {
+    if (!viewer || viewer.marked) return;
+    if (!confirm('清空整份文件的手写批注？文字批注和原件都会保留。')) return;
+    viewer.marks.pages = {};
+    redrawMarks();
+    saveViewerMarks();
+    toast('已清空全部手写批注');
+  }
+
+  function onDocxSelection() {
+    if (!viewer || viewer.type !== 'docx') return;
+    const bar = $('docxSel');
+    if (!bar) return;
+    const sel = window.getSelection();
+    const text = sel ? String(sel.toString() || '').trim() : '';
+    let inside = false;
+    try {
+      const node = sel && sel.anchorNode;
+      const el = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+      inside = !!(el && el.closest && el.closest('.docx-body'));
+    } catch (e) {}
+    if (text && inside) {
+      viewer.selectionText = text;
+      const label = $('docxSelText');
+      if (label) label.textContent = text.length > 36 ? text.slice(0, 36) + '…' : text;
+      bar.classList.remove('hidden');
+    } else if (!text) {
+      bar.classList.add('hidden');
+    }
+  }
+
+  function copyDocxSelection() {
+    const text = viewer && viewer.selectionText;
+    if (!text) { toast('先长按正文选中文字'); return; }
+    const done = () => toast('已复制选中文字');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopyText(text, done));
+    } else fallbackCopyText(text, done);
+  }
+
+  function fallbackCopyText(text, done) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      done();
+    } catch (e) { toast('复制失败，请长按系统菜单复制'); }
+  }
+
+  function addDocxSelectionToNote() {
+    const text = viewer && viewer.selectionText;
+    if (!text) { toast('先长按正文选中文字'); return; }
+    const bar = $('docxSel');
+    if (bar) bar.classList.add('hidden');
+    toggleViewerPanel(true);
+    const ta = $('vmNote');
+    if (!ta) return;
+    const quoted = '「' + text + '」';
+    ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + quoted;
+    saveViewerMarks();
+    toast('已加入旁注，自动存在本机');
+  }
+
+  function vtool(tool) {
+    setViewerTool(tool);
+  }
+
+  function closeViewer() {
+    saveViewerMarks();
+    const v = viewer;
+    const stage = $('viewerStage');
+    if (v && v.observer) { try { v.observer.disconnect(); } catch (e) {} }
+    if (v && v.scrollHandler && stage) { try { stage.removeEventListener('scroll', v.scrollHandler); } catch (e) {} }
+    if (v && v.selectionHandler) { try { document.removeEventListener('selectionchange', v.selectionHandler); } catch (e) {} }
+    const el = $('viewer');
+    if (el) { el.classList.add('hidden'); el.innerHTML = ''; }
+    if (v && v.pdf) { try { v.pdf.destroy(); } catch (e) {} }
+    viewer = null;
+  }
+
+  async function uploadViewerMarks() {
+    if (!viewer || viewer.marked) return;
+    const f = viewer.file;
+    const note = ($('vmNote') && $('vmNote').value || '').trim();
+    saveViewerMarks();
+    if (viewer.type === 'docx') {
+      try {
+        const r = await QB.api('/files/' + f.id, { method: 'PATCH', body: { note } });
+        if (r && r.file) replaceCacheFile(r.file);
+        toast('旁注已保存到资料库');
+      } catch (e) { toast('保存旁注失败：' + e.message); }
+      return;
+    }
+    toast('正在生成批注副本…');
+    try {
+      let blob, ext;
+      if (viewer.type === 'pdf') { blob = await buildAnnotatedPdf(); ext = '.pdf'; }
+      else { blob = await buildAnnotatedImage(); ext = '.jpg'; }
+      const data = await blobToBase64(blob);
+      const name = f.name.replace(/\.(pdf|png|jpg|jpeg|webp|gif)$/i, '') + '-批注' + ext;
+      const r = await QB.api('/files/' + f.id + '/marks', { method: 'POST', body: { data, name, ext, note } });
+      if (r && r.file) {
+        replaceCacheFile(r.file);
+        viewer.file = r.file;
+      }
+      toast('副本已保存到资料库，原件未动');
+      renderFiles();
+    } catch (e) {
+      toast('保存副本失败：' + e.message);
+    }
+  }
+
+  function replaceCacheFile(file) {
+    const idx = db.filesCache.findIndex((x) => x.id === file.id);
+    if (idx >= 0) db.filesCache[idx] = file; else db.filesCache.push(file);
+    delete db.fileEdits[file.id];
+    save();
+  }
+
+  function showUpdatedFileDetail(file) {
+    if (modal && !modal.classList.contains('hidden') && file) openFileDetail(file.id);
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = reject;
+      r.readAsDataURL(blob);
+    });
+  }
+
+  async function buildAnnotatedImage() {
+    const base = document.querySelector('#viewerPages .base-canvas');
+    const c = document.createElement('canvas');
+    c.width = base.width; c.height = base.height;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(base, 0, 0);
+    (viewer.marks.pages['1'] || []).forEach((o) => drawMarkObj(ctx, c.width, c.height, o));
+    return new Promise((resolve) => c.toBlob((b) => resolve(b), 'image/jpeg', 0.88));
+  }
+
+  async function buildAnnotatedPdf() {
+    const pdf = viewer.pdf;
+    const pages = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const vp1 = page.getViewport({ scale: 1 });
+      const vp = page.getViewport({ scale: 1.6 });
+      const c = document.createElement('canvas');
+      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const objs = (viewer.marks.pages[String(i)] || []);
+      objs.forEach((o) => drawMarkObj(ctx, c.width, c.height, o));
+      const url = c.toDataURL('image/jpeg', 0.85);
+      pages.push({ jpeg: dataUrlBytes(url), pxW: c.width, pxH: c.height, w: vp1.width, h: vp1.height });
+    }
+    return imagesToPdf(pages);
+  }
+
+  function dataUrlBytes(url) {
+    const b64 = url.split(',')[1];
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  /** 把每页 JPEG 拼成一份只有图片的 PDF，用于“批注版”导出 */
+  function imagesToPdf(pages) {
+    const enc = new TextEncoder();
+    const parts = [];
+    let len = 0;
+    const offsets = [];
+    const add = (x) => {
+      const b = typeof x === 'string' ? enc.encode(x) : x;
+      parts.push(b);
+      len += b.length;
+    };
+    add('%PDF-1.4\n');
+    const total = 2 + pages.length * 3;
+    const kids = pages.map((p, i) => (3 + i * 3) + ' 0 R').join(' ');
+    offsets[1] = len;
+    add('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    offsets[2] = len;
+    add('2 0 obj\n<< /Type /Pages /Kids [' + kids + '] /Count ' + pages.length + ' >>\nendobj\n');
+    pages.forEach((p, i) => {
+      const po = 3 + i * 3, co = po + 1, io = po + 2;
+      offsets[po] = len;
+      add(po + ' 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + Math.round(p.w) + ' ' + Math.round(p.h) +
+        '] /Resources << /XObject << /Im0 ' + io + ' 0 R >> >> /Contents ' + co + ' 0 R >>\nendobj\n');
+      const content = 'q ' + Math.round(p.w) + ' 0 0 ' + Math.round(p.h) + ' 0 0 cm /Im0 Do Q';
+      offsets[co] = len;
+      add(co + ' 0 obj\n<< /Length ' + content.length + ' >>\nstream\n' + content + '\nendstream\nendobj\n');
+      offsets[io] = len;
+      add(io + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + p.pxW + ' /Height ' + p.pxH +
+        ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + p.jpeg.length + ' >>\nstream\n');
+      add(p.jpeg);
+      add('\nendstream\nendobj\n');
+    });
+    const xref = len;
+    add('xref\n0 ' + (total + 1) + '\n0000000000 65535 f \n');
+    for (let i = 1; i <= total; i++) add(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
+    add('trailer\n<< /Size ' + (total + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
+    return new Blob(parts, { type: 'application/pdf' });
+  }
+
+  function openExternalFile(f) {
+    if (QB.hasNative() && window.Native.openDoc) {
+      toast('正在下载，随后用系统应用打开…');
+      Native.openDoc(fileUrl(f), f.name);
+    } else {
+      window.open(fileUrl(f), '_blank');
+    }
   }
 
   // ── 弹层 ─────────────────────────────────────────────────
@@ -564,6 +1692,58 @@
       '<input class="text" id="serverInput" value="' + esc(cur) + '" placeholder="http://192.168.1.10:8730">' +
       '<div class="actions"><button class="btn" data-act="close-modal">取消</button><button class="btn primary" data-act="save-server">保存并测试</button></div>');
   }
+
+  // ── 更新（GitHub Releases）──────────────────────────────────
+  function checkUpdate(quiet) {
+    if (!QB.hasNative() || !window.Native.checkUpdate) {
+      if (!quiet) toast('网页版请直接刷新；应用内更新只在安卓包里可用');
+      return;
+    }
+    updateQuiet = !!quiet;
+    if (!quiet) toast('正在检查更新…');
+    try { Native.checkUpdate(); } catch (e) { if (!quiet) toast('检查失败：' + e.message); }
+  }
+
+  function openUpdateModal() {
+    if (!updateInfo || !updateInfo.hasUpdate) return;
+    const notes = updateInfo.notes ? esc(updateInfo.notes) : '（这个版本没有写更新说明）';
+    openModal('<h3>发现新版本 ' + esc(updateInfo.tag) + '</h3>' +
+      '<div class="sub">当前 ' + esc(updateInfo.current || appVersion()) + ' → ' + esc(updateInfo.tag) + '</div>' +
+      '<div class="browse-answer" style="margin-top:12px"><div class="body">' + notes + '</div></div>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">以后再说</button>' +
+      '<button class="btn primary" data-act="download-update">下载并安装</button></div>');
+  }
+
+  function startUpdateDownload() {
+    if (!updateInfo || !updateInfo.url) { toast('没有下载地址'); return; }
+    openModal('<h3>正在下载更新</h3><div class="sub">' + esc(updateInfo.tag) + '</div>' +
+      '<div class="bar" style="margin:16px 0"><i id="upBar" style="width:0%"></i></div>' +
+      '<div class="hint" id="upPct">0%</div>');
+    try { Native.downloadUpdate(updateInfo.url, updateInfo.tag); } catch (e) { toast('下载失败：' + e.message); }
+  }
+
+  window.__qbUpdate = function (res) {
+    if (!res || !res.ok) {
+      if (!updateQuiet) toast('检查更新失败：' + ((res && res.error) || '网络错误'));
+      return;
+    }
+    updateInfo = res;
+    if (res.hasUpdate) {
+      toast('发现新版本 ' + res.tag);
+      if (tab === 'me') renderMe();
+    } else if (!updateQuiet) {
+      toast('已是最新版本 ' + (res.current || appVersion()));
+    }
+  };
+  window.__qbUpdateProgress = function (pct) {
+    const bar = $('upBar');
+    const p = $('upPct');
+    if (bar) bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    if (p) p.textContent = pct >= 100 ? '下载完成，正在打开安装器…' : '下载中 ' + pct + '%';
+  };
+  window.__qbUpdateFailed = function () {
+    toast('更新下载失败，可以稍后在「我的」重试');
+  };
 
   // ── 导入 ─────────────────────────────────────────────────
   function fileToBase64(file) {
@@ -645,7 +1825,7 @@
       pendingBank = null;
       closeModal();
       toast('已入库，可以开始刷了');
-      showTab('home');
+      showTab('files');
     } catch (e) {
       toast('入库失败：' + e.message);
     }
@@ -653,9 +1833,12 @@
 
   // ── 事件 ─────────────────────────────────────────────────
   document.addEventListener('click', function (e) {
+    const vm = $('viewerMenu');
+    if (vm && !vm.classList.contains('hidden') && !e.target.closest('#viewerMenu') && !e.target.closest('[data-act="viewer-more"]')) vm.classList.add('hidden');
     const tabBtn = e.target.closest('#tabs button');
     if (tabBtn) {
       if (db.session) { save(); db.session = null; }
+      if (browse) browse = null;
       clearInterval(timer);
       showTab(tabBtn.getAttribute('data-tab'));
       return;
@@ -670,6 +1853,224 @@
 
     if (act === 'sync') { syncBanks(false); return; }
     if (act === 'go-me') { showTab('me'); return; }
+    if (act === 'browse') { openBrowse(b.getAttribute('data-bank')); return; }
+    if (act === 'browse-exit') { browse = null; render(); return; }
+    if (act === 'browse-filter') {
+      if (browse) { browse.onlyMarked = !browse.onlyMarked; renderBrowse(); }
+      return;
+    }
+    if (act === 'browse-marked') {
+      browse = { bankId: b.getAttribute('data-bank'), onlyMarked: true };
+      renderBrowse();
+      return;
+    }
+    if (act === 'star') {
+      const bk = b.getAttribute('data-bank');
+      const qid = b.getAttribute('data-qid');
+      const n = getNote(bk, qid);
+      setNote(bk, qid, { star: !n.star });
+      renderBrowse();
+      return;
+    }
+    if (act === 'add-tag') {
+      const bk = b.getAttribute('data-bank');
+      const qid = b.getAttribute('data-qid');
+      const t = (prompt('加一个知识点标签（例如：事务、索引、范式）') || '').trim();
+      if (!t) return;
+      const n = getNote(bk, qid);
+      const tags = (n.tags || []).slice();
+      if (tags.indexOf(t) < 0) tags.push(t);
+      setNote(bk, qid, { tags });
+      renderBrowse();
+      return;
+    }
+    if (act === 'untag') {
+      const bk = b.getAttribute('data-bank');
+      const qid = b.getAttribute('data-qid');
+      const t = b.getAttribute('data-tag');
+      const n = getNote(bk, qid);
+      setNote(bk, qid, { tags: (n.tags || []).filter((x) => x !== t) });
+      renderBrowse();
+      return;
+    }
+    if (act === 'reveal-answer') {
+      const bk = b.getAttribute('data-bank');
+      const qid = b.getAttribute('data-qid');
+      const n = getNote(bk, qid);
+      setNote(bk, qid, { open: !n.open });
+      renderBrowse();
+      return;
+    }
+    if (act === 'check-update') { checkUpdate(false); return; }
+    if (act === 'download-update') { startUpdateDownload(); return; }
+    if (act === 'upload-file') {
+      replaceFileId = null;
+      const input = $('fileAny');
+      if (input) input.click();
+      return;
+    }
+    if (act === 'sync-files') {
+      (async () => {
+        const ok = await syncFiles(false);
+        if (ok) toast('资料库已刷新');
+      })();
+      return;
+    }
+    if (act === 'file-cat') {
+      fileCategory = b.getAttribute('data-cat') || '';
+      renderFiles();
+      return;
+    }
+    if (act === 'file-view') {
+      const id = b.getAttribute('data-id');
+      if (modal && !modal.classList.contains('hidden')) closeModal();
+      openViewer(id);
+      return;
+    }
+    if (act === 'file-detail') { openFileDetail(b.getAttribute('data-id')); return; }
+    if (act === 'save-local-edit') {
+      const id = b.getAttribute('data-id');
+      const e = readFileEditForm();
+      db.fileEdits[id] = e;
+      save();
+      toast('已保存在本机，尚未上传');
+      openFileDetail(id);
+      renderFiles();
+      return;
+    }
+    if (act === 'push-file-edit') {
+      const id = b.getAttribute('data-id');
+      const e = readFileEditForm();
+      (async () => {
+        try {
+          const r = await QB.api('/files/' + id, { method: 'PATCH', body: e });
+          if (r && r.file) {
+            const idx = db.filesCache.findIndex((f) => f.id === id);
+            if (idx >= 0) db.filesCache[idx] = r.file;
+            delete db.fileEdits[id];
+            save();
+          }
+          toast('修改已上传');
+          closeModal();
+          renderFiles();
+        } catch (err) { toast('上传修改失败：' + err.message); }
+      })();
+      return;
+    }
+    if (act === 'replace-file') {
+      replaceFileId = b.getAttribute('data-id');
+      closeModal();
+      const input = $('fileAny');
+      if (input) input.click();
+      return;
+    }
+    if (act === 'open-file') {
+      const f = db.filesCache.find((x) => x.id === b.getAttribute('data-id'));
+      if (f) { if (viewer) closeViewer(); openExternalFile(f); }
+      return;
+    }
+    if (act === 'view-file') { openViewer(b.getAttribute('data-id')); return; }
+    if (act === 'open-marked') {
+      const f = db.filesCache.find((x) => x.id === b.getAttribute('data-id'));
+      if (!f || !f.marked) return;
+      openViewer(f.id, { marked: true });
+      return;
+    }
+    if (act === 'viewer-close') { closeViewer(); return; }
+    if (act === 'viewer-panel') { toggleViewerPanel(); return; }
+    if (act === 'viewer-eye') { toggleViewerMarks(); return; }
+    if (act === 'vtool') { vtool(b.getAttribute('data-tool')); return; }
+    if (act === 'viewer-undo') { undoViewerMarks(); return; }
+    if (act === 'viewer-clear') { clearViewerPage(); return; }
+    if (act === 'viewer-clear-all') { clearViewerAll(); return; }
+    if (act === 'viewer-done') {
+      if (viewer) { viewer.annotating = false; viewer.tool = ''; }
+      refreshAnnotUI();
+      return;
+    }
+    if (act === 'viewer-more') {
+      const menu = $('viewerMenu');
+      if (menu) menu.classList.toggle('hidden');
+      return;
+    }
+    if (act === 'viewer-detail') {
+      const id = b.getAttribute('data-id');
+      closeViewer();
+      openFileDetail(id);
+      return;
+    }
+    if (act === 'viewer-switch') {
+      const id = b.getAttribute('data-id');
+      const toMarked = b.getAttribute('data-to') === 'marked';
+      closeViewer();
+      openViewer(id, { marked: toMarked });
+      return;
+    }
+    if (act === 'goto-page') { goToPage(Number(b.getAttribute('data-page'))); return; }
+    if (act === 'docx-copy') { copyDocxSelection(); return; }
+    if (act === 'docx-note') { addDocxSelectionToNote(); return; }
+    if (act === 'viewer-upload') { uploadViewerMarks(); return; }
+    if (act === 'delete-file') {
+      const id = b.getAttribute('data-id');
+      if (!confirm('移入垃圾站？原件会保留，之后可以还原。')) return;
+      (async () => {
+        try {
+          const r = await QB.api('/files/' + id, { method: 'DELETE' });
+          const f = db.filesCache.find((x) => x.id === id);
+          db.filesCache = db.filesCache.filter((x) => x.id !== id);
+          if (f && r && r.ok) db.trashCache.unshift(Object.assign({}, f, { trashed: true, trashedAt: new Date().toISOString() }));
+          delete db.fileEdits[id];
+          save();
+          toast('已移入垃圾站');
+          closeModal();
+          renderFiles();
+        } catch (err) { toast('移入垃圾站失败：' + err.message); }
+      })();
+      return;
+    }
+    if (act === 'open-trash') {
+      fileTrashMode = true;
+      renderFiles();
+      return;
+    }
+    if (act === 'close-trash') {
+      fileTrashMode = false;
+      renderFiles();
+      return;
+    }
+    if (act === 'restore-file') {
+      const id = b.getAttribute('data-id');
+      (async () => {
+        try {
+          const r = await QB.api('/files/' + id + '/restore', { method: 'POST' });
+          if (r && r.file) {
+            db.trashCache = db.trashCache.filter((x) => x.id !== id);
+            db.filesCache.push(r.file);
+            db.filesCache.sort((a, b) => (a.no || 0) - (b.no || 0));
+            save();
+            toast('已还原到资料库');
+            if (!db.trashCache.length) fileTrashMode = false;
+            renderFiles();
+          }
+        } catch (err) { toast('还原失败：' + err.message); }
+      })();
+      return;
+    }
+    if (act === 'purge-file') {
+      const id = b.getAttribute('data-id');
+      if (!confirm('彻底删除？这会真删掉服务器上的原件和批注版，不能恢复。')) return;
+      (async () => {
+        try {
+          await QB.api('/files/' + id + '/purge', { method: 'DELETE' });
+          db.trashCache = db.trashCache.filter((x) => x.id !== id);
+          save();
+          toast(db.trashCache.length ? '已彻底删除' : '垃圾站已空，已返回资料库');
+          if (!db.trashCache.length) fileTrashMode = false;
+          renderFiles();
+        } catch (err) { toast('彻底删除失败：' + err.message); }
+      })();
+      return;
+    }
     if (act === 'start') {
       const bankId = b.getAttribute('data-bank');
       const mode = b.getAttribute('data-mode');
@@ -802,7 +2203,7 @@
       db = load();
       pendingBank = null;
       toast('已清空');
-      showTab('home');
+      showTab('files');
       return;
     }
   });
@@ -812,6 +2213,15 @@
     if (e.target && e.target.id === 'essayInput' && db.session) {
       const q = db.banks[db.session.bankId].questions.find((x) => x.id === db.session.ids[db.session.idx]);
       if (q) { db.session.draftEssay[q.id] = e.target.value; }
+    }
+    if (e.target && e.target.id === 'fileSearch') {
+      fileQuery = e.target.value || '';
+      renderFiles();
+      const box = $('fileSearch');
+      if (box) { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) {} }
+    }
+    if (e.target && e.target.id === 'vmNote') {
+      saveViewerMarks();
     }
   });
 
@@ -823,15 +2233,45 @@
     if (f) importDocx(f);
   });
 
+  const anyInput = $('fileAny');
+  if (anyInput) anyInput.addEventListener('change', async function () {
+    const files = Array.from(this.files || []);
+    const target = replaceFileId;
+    this.value = '';
+    replaceFileId = null;
+    if (!files.length) return;
+    if (target) { uploadFile(files[0], target); return; }
+    let cat = null;
+    if (files.length > 1) {
+      const input = prompt('这批 ' + files.length + ' 个文件放到哪个分类？（期末试卷 / 模拟卷 / 复习资料 / 自定义）', '待分类');
+      if (input == null) return;
+      cat = input.trim() || '待分类';
+    }
+    let done = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (files.length > 1) toast('正在上传 ' + (i + 1) + ' / ' + files.length + '：' + f.name);
+      const ok = await uploadFile(f, undefined, cat, files.length > 1);
+      if (ok) done++;
+    }
+    if (files.length > 1) {
+      await syncFiles(true);
+      if (tab === 'files') renderFiles();
+      toast(done === files.length ? '已上传 ' + done + ' 个文件' : '上传完成 ' + done + ' / ' + files.length + '，失败的已提示');
+    }
+  });
+
   // 启动
   function init() {
-    showTab('home');
+    showTab('files');
     try {
       if (QB.hasNative() && window.Native.ready) Native.ready();
     } catch (e) {}
     syncBanks(true);
     flushAttempts();
+    syncFiles(true);
     setTimeout(flushAttempts, 5000);
+    if (QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
   }
 
   init();
