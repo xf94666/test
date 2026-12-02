@@ -48,6 +48,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 1001;
 
     private WebView web;
+    private Updater updater;
     private View mask;
     private ValueCallback<Uri[]> fileCallback;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -129,6 +130,7 @@ public class MainActivity extends Activity {
         }
 
         web.addJavascriptInterface(new Bridge(), "Native");
+        updater = new Updater(this, web);
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
@@ -237,6 +239,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (updater != null) updater.clearNotice();
+    }
+
+    @Override
     public void onBackPressed() {
         if (web != null && web.canGoBack()) {
             web.goBack();
@@ -284,6 +292,21 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "";
             }
+        }
+
+        @JavascriptInterface
+        public void checkUpdate() {
+            if (updater != null) updater.check();
+        }
+
+        @JavascriptInterface
+        public void downloadUpdate(String url, String tag) {
+            if (updater != null) updater.download(url, tag);
+        }
+
+        @JavascriptInterface
+        public void installUpdate() {
+            if (updater != null) updater.installLocal();
         }
 
         @JavascriptInterface
