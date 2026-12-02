@@ -240,6 +240,8 @@ main#view {
 .q-item .t { font-size: 14.5px; line-height: 1.55; }
 .q-item .m { font-size: 12px; color: var(--muted); margin-top: 5px; display: flex; gap: 10px; flex-wrap: wrap; }
 .q-item .m .w { color: var(--red); }
+.q-item .m .star { color: var(--green); }
+.sec-label { font-size: 12px; color: var(--muted); margin: 14px 0 2px; letter-spacing: .04em; }
 
 .group-title { font-size: 13px; color: var(--muted); margin: 18px 0 6px; }
 
@@ -385,6 +387,51 @@ textarea.text:focus { border-color: var(--green); }
 }
 .edit-box { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
 .edit-box .label { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+
+/* 内置查看器 */
+.viewer {
+  position: fixed; inset: 0; z-index: 70;
+  background: #eef1ee; display: flex; flex-direction: column;
+}
+.viewer.hidden { display: none; }
+.viewer-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; background: #fff; border-bottom: 1px solid var(--line);
+}
+.viewer-title { font-size: 14px; font-weight: 700; line-height: 1.35; word-break: break-all; }
+.viewer-sub { color: var(--muted); font-size: 11px; }
+.viewer-tools {
+  background: #fff; padding: 8px 12px calc(8px);
+  border-bottom: 1px solid var(--line); overflow-x: auto;
+}
+.vtool-row, .vpage-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.vpage-row { margin-top: 6px; justify-content: center; }
+.vtool {
+  border: 1px solid var(--line); background: #fff; color: var(--ink);
+  padding: 6px 11px; border-radius: 8px; font-size: 12px; white-space: nowrap;
+}
+.vtool.on { background: var(--green-soft); border-color: var(--green); color: var(--green); font-weight: 600; }
+.vpage-label { font-size: 12px; color: var(--muted); min-width: 54px; text-align: center; }
+.viewer-tip { font-size: 12px; color: var(--muted); }
+.viewer-stage { flex: 1; overflow: auto; padding: 10px 12px; display: flex; justify-content: center; }
+.viewer-pages { width: 100%; max-width: 900px; }
+.page-wrap {
+  position: relative; width: 100%; background: #fff;
+  box-shadow: 0 1px 8px rgba(0,0,0,.08); border-radius: 4px; overflow: hidden;
+}
+#baseCanvas { display: block; width: 100%; height: auto; }
+#markCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; touch-action: none; }
+.docx-body {
+  background: #fff; padding: 20px 22px; border-radius: 8px;
+  font-size: 15px; line-height: 1.8; overflow-wrap: break-word;
+  box-shadow: 0 1px 8px rgba(0,0,0,.06);
+}
+.docx-body img { max-width: 100%; height: auto; }
+.docx-body table { border-collapse: collapse; max-width: 100%; }
+.docx-body td, .docx-body th { border: 1px solid #d9d9d9; padding: 4px 6px; }
+.viewer-loading, .viewer-error { padding: 46px 20px; text-align: center; color: var(--muted); background: #fff; border-radius: 8px; }
+.viewer-note { background: #fff; border-top: 1px solid var(--line); padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+.viewer-note textarea { margin: 0; }
 
 @media (min-width: 640px) {
   main#view { padding-left: 22px; padding-right: 22px; }
