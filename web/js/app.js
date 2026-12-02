@@ -17,6 +17,9 @@
   let browse = null;        // { bankId, onlyMarked }
   let updateInfo = null;
   let updateQuiet = true;
+  let fileQuery = '';
+  let fileCategory = '';
+  let replaceFileId = null;
 
   // ── 基础工具 ─────────────────────────────────────────────
   function esc(s) {
@@ -49,6 +52,8 @@
     if (!Array.isArray(d.attempts)) d.attempts = [];
     if (!d.wrong || typeof d.wrong !== 'object') d.wrong = {};
     if (!d.notes || typeof d.notes !== 'object') d.notes = {};
+    if (!d.fileEdits || typeof d.fileEdits !== 'object') d.fileEdits = {};
+    if (!Array.isArray(d.filesCache)) d.filesCache = [];
     if (!d.settings || typeof d.settings !== 'object') d.settings = {};
     if (typeof d.settings.goal !== 'number') d.settings.goal = 20;
     if (d.session && !Array.isArray(d.session.ids)) d.session = null;
@@ -155,6 +160,7 @@
     if (browse) { renderBrowse(); return; }
     if (db.session) { renderQuiz(); return; }
     if (tab === 'wrong') renderWrong();
+    else if (tab === 'files') renderFiles();
     else if (tab === 'me') renderMe();
     else renderHome();
   }
@@ -660,6 +666,160 @@
     view.innerHTML = html;
   }
 
+  // ── 资料库 ───────────────────────────────────────────────
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+  function fmtDate(s) {
+    if (!s) return '';
+    const d = String(s).slice(0, 10);
+    return d.slice(5).replace('-', '/');
+  }
+  function extLabel(f) {
+    const e = (f.ext || '').replace('.', '').toUpperCase();
+    if (['PNG', 'JPG', 'JPEG', 'WEBP', 'GIF'].indexOf(e) >= 0) return '图片';
+    return e || '文件';
+  }
+  function fileView(f) {
+    const e = db.fileEdits[f.id] || {};
+    return Object.assign({}, f, {
+      name: e.name != null ? e.name : f.name,
+      category: e.category != null ? e.category : f.category,
+      note: e.note != null ? e.note : f.note,
+      _pending: !!(e.name != null || e.category != null || e.note != null),
+    });
+  }
+  function fileCategories() {
+    const set = ['期末试卷', '模拟卷', '复习资料', '错题整理', '课堂笔记', '待分类'];
+    db.filesCache.forEach((f) => { if (f.category && set.indexOf(f.category) < 0) set.push(f.category); });
+    return set;
+  }
+  function fileUrl(f) { return QB.fileUrl('/api/v1/files/' + f.id + '/raw'); }
+
+  async function syncFiles(quiet) {
+    try {
+      const r = await QB.api('/files');
+      db.filesCache = (r && r.files) || [];
+      save();
+      if (tab === 'files') renderFiles();
+      return true;
+    } catch (e) {
+      if (!quiet) toast('连不上服务器：' + e.message);
+      return false;
+    }
+  }
+
+  function renderFiles() {
+    const cats = fileCategories();
+    const q = fileQuery.trim().toLowerCase();
+    let list = db.filesCache.map(fileView);
+    if (fileCategory) list = list.filter((f) => f.category === fileCategory);
+    if (q) {
+      list = list.filter((f) => [f.name, f.code, f.category, (f.tags || []).join(' '), f.note]
+        .join(' ').toLowerCase().includes(q));
+    }
+
+    let html = '<div class="top"><h1>资料库<span class="sub">' + db.filesCache.length + ' 个文件</span></h1>' +
+      '<button class="icon-btn" data-act="upload-file" title="上传">＋</button></div>' +
+      '<div class="file-search"><input id="fileSearch" class="text" placeholder="搜文件名、编号、分类、知识点" value="' + esc(fileQuery) + '"></div>' +
+      '<div class="chip-row"><button class="chip' + (fileCategory ? '' : ' on') + '" data-act="file-cat" data-cat="">全部</button>';
+    cats.forEach((c) => {
+      html += '<button class="chip' + (fileCategory === c ? ' on' : '') + '" data-act="file-cat" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
+    });
+    html += '</div>';
+
+    if (!list.length) {
+      html += '<div class="empty"><h2>' + (db.filesCache.length ? '没有匹配的文件' : '资料库还是空的') + '</h2>' +
+        '<p>' + (db.filesCache.length ? '换个关键词或分类试试。' : '上传 Word、PDF 或相册里的照片，<br>每个文件会自动拿一个编号。') + '</p>' +
+        '<button class="btn primary" data-act="upload-file">上传第一个文件</button></div>';
+      view.innerHTML = html;
+      return;
+    }
+
+    html += '<div class="file-list">';
+    list.forEach((f) => {
+      html += '<div class="file-card" data-act="file-detail" data-id="' + f.id + '">' +
+        '<div class="file-code">' + esc(f.code || '') + '</div>' +
+        '<div class="grow"><div class="file-name">' + esc(f.name) + '</div>' +
+        '<div class="file-meta">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · ' + esc(f.category || '未分类') +
+        ' · ' + fmtDate(f.updatedAt) + (f._pending ? ' · <b class="pending">未上传修改</b>' : '') + '</div></div>' +
+        '<span class="file-ext">' + extLabel(f) + '</span></div>';
+    });
+    html += '</div><div class="hint" style="text-align:center;margin-top:14px">点文件查看详情；长按/右键可打开原文件</div>';
+    view.innerHTML = html;
+  }
+
+  function openFileDetail(id) {
+    const raw = db.filesCache.find((f) => f.id === id);
+    if (!raw) return;
+    const f = fileView(raw);
+    let preview = '';
+    const ext = (f.ext || '').toLowerCase();
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].indexOf(ext) >= 0) {
+      preview = '<img class="file-preview" src="' + esc(fileUrl(f)) + '" alt="' + esc(f.name) + '">';
+    }
+    openModal('<h3>' + esc(f.code) + ' · ' + esc(f.name) + '</h3>' +
+      '<div class="sub">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · v' + (f.version || 1) +
+      ' · ' + fmtDate(f.updatedAt) + (f._pending ? ' · 有本地未上传的修改' : '') + '</div>' +
+      preview +
+      (f.note ? '<div class="browse-answer" style="margin-top:10px"><div class="label">备注</div><div class="body">' + esc(f.note) + '</div></div>' : '') +
+      '<div class="actions" style="margin-top:12px">' +
+      '<button class="btn primary" data-act="open-file" data-id="' + f.id + '">打开文件</button>' +
+      '<button class="btn ghost" data-act="replace-file" data-id="' + f.id + '">替换文件</button>' +
+      '<button class="btn ghost danger" data-act="delete-file" data-id="' + f.id + '">删除</button></div>' +
+      '<div class="edit-box"><div class="label">本地编辑（先存在本机，点上传才写回服务器）</div>' +
+      '<input class="text" id="feName" value="' + esc(f.name) + '" placeholder="文件名">' +
+      '<input class="text" id="feCat" value="' + esc(f.category || '') + '" placeholder="分类">' +
+      '<textarea class="text" id="feNote" rows="3" placeholder="备注 / 修订说明">' + esc(f.note || '') + '</textarea>' +
+      '<div class="actions"><button class="btn" data-act="save-local-edit" data-id="' + f.id + '">只保存到本机</button>' +
+      '<button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">上传修改</button></div></div>');
+  }
+
+  function readFileEditForm() {
+    return {
+      name: ($('feName') && $('feName').value || '').trim(),
+      category: ($('feCat') && $('feCat').value || '').trim(),
+      note: ($('feNote') && $('feNote').value || '').trim(),
+    };
+  }
+
+  async function uploadFile(file, replaceId) {
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) { toast('文件超过 25MB'); return; }
+    let cat = '待分类';
+    if (!replaceId) {
+      const input = prompt('放到哪个分类？（期末试卷 / 模拟卷 / 复习资料 / 自定义）', '待分类');
+      if (input == null) return;
+      cat = input.trim() || '待分类';
+    }
+    toast('正在上传…');
+    try {
+      const data = await fileToBase64(file);
+      const body = { name: file.name, data, category: cat, userId: 'u1', visibility: 'public' };
+      if (replaceId) {
+        body.id = replaceId;
+        const old = db.filesCache.find((f) => f.id === replaceId);
+        if (old) { body.category = old.category; body.tags = old.tags; body.note = old.note; }
+      }
+      const r = await QB.api('/files', { method: 'POST', body });
+      if (r && r.file) {
+        const idx = db.filesCache.findIndex((f) => f.id === r.file.id);
+        if (idx >= 0) db.filesCache[idx] = r.file; else db.filesCache.push(r.file);
+        delete db.fileEdits[r.file.id];
+        save();
+      }
+      toast(replaceId ? '已替换，版本 +1' : '上传成功');
+      replaceFileId = null;
+      closeModal();
+      syncFiles(true);
+    } catch (e) {
+      toast('上传失败：' + e.message);
+    }
+  }
+
   // ── 弹层 ─────────────────────────────────────────────────
   function openModal(html) {
     modalBody.innerHTML = html;
@@ -895,6 +1055,82 @@
     }
     if (act === 'check-update') { checkUpdate(false); return; }
     if (act === 'download-update') { startUpdateDownload(); return; }
+    if (act === 'upload-file') {
+      replaceFileId = null;
+      const input = $('fileAny');
+      if (input) input.click();
+      return;
+    }
+    if (act === 'file-cat') {
+      fileCategory = b.getAttribute('data-cat') || '';
+      renderFiles();
+      return;
+    }
+    if (act === 'file-detail') { openFileDetail(b.getAttribute('data-id')); return; }
+    if (act === 'save-local-edit') {
+      const id = b.getAttribute('data-id');
+      const e = readFileEditForm();
+      db.fileEdits[id] = e;
+      save();
+      toast('已保存在本机，尚未上传');
+      openFileDetail(id);
+      renderFiles();
+      return;
+    }
+    if (act === 'push-file-edit') {
+      const id = b.getAttribute('data-id');
+      const e = readFileEditForm();
+      (async () => {
+        try {
+          const r = await QB.api('/files/' + id, { method: 'PATCH', body: e });
+          if (r && r.file) {
+            const idx = db.filesCache.findIndex((f) => f.id === id);
+            if (idx >= 0) db.filesCache[idx] = r.file;
+            delete db.fileEdits[id];
+            save();
+          }
+          toast('修改已上传');
+          closeModal();
+          renderFiles();
+        } catch (err) { toast('上传修改失败：' + err.message); }
+      })();
+      return;
+    }
+    if (act === 'replace-file') {
+      replaceFileId = b.getAttribute('data-id');
+      closeModal();
+      const input = $('fileAny');
+      if (input) input.click();
+      return;
+    }
+    if (act === 'open-file') {
+      const id = b.getAttribute('data-id');
+      const f = db.filesCache.find((x) => x.id === id);
+      if (!f) return;
+      if (QB.hasNative() && window.Native.openDoc) {
+        toast('正在下载，随后用系统应用打开…');
+        Native.openDoc(fileUrl(f), f.name);
+      } else {
+        window.open(fileUrl(f), '_blank');
+      }
+      return;
+    }
+    if (act === 'delete-file') {
+      const id = b.getAttribute('data-id');
+      if (!confirm('删除这个文件？服务器上的原件也会删掉。')) return;
+      (async () => {
+        try {
+          await QB.api('/files/' + id, { method: 'DELETE' });
+          db.filesCache = db.filesCache.filter((f) => f.id !== id);
+          delete db.fileEdits[id];
+          save();
+          toast('已删除');
+          closeModal();
+          renderFiles();
+        } catch (err) { toast('删除失败：' + err.message); }
+      })();
+      return;
+    }
     if (act === 'start') {
       const bankId = b.getAttribute('data-bank');
       const mode = b.getAttribute('data-mode');
@@ -1038,6 +1274,12 @@
       const q = db.banks[db.session.bankId].questions.find((x) => x.id === db.session.ids[db.session.idx]);
       if (q) { db.session.draftEssay[q.id] = e.target.value; }
     }
+    if (e.target && e.target.id === 'fileSearch') {
+      fileQuery = e.target.value || '';
+      renderFiles();
+      const box = $('fileSearch');
+      if (box) { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) {} }
+    }
   });
 
   // 文件选择
@@ -1048,6 +1290,15 @@
     if (f) importDocx(f);
   });
 
+  const anyInput = $('fileAny');
+  if (anyInput) anyInput.addEventListener('change', function () {
+    const f = this.files && this.files[0];
+    const target = replaceFileId;
+    this.value = '';
+    replaceFileId = null;
+    if (f) uploadFile(f, target || undefined);
+  });
+
   // 启动
   function init() {
     showTab('home');
@@ -1056,6 +1307,7 @@
     } catch (e) {}
     syncBanks(true);
     flushAttempts();
+    syncFiles(true);
     setTimeout(flushAttempts, 5000);
     if (QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
   }
