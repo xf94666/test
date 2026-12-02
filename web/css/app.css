@@ -283,6 +283,68 @@ input.text:focus { border-color: var(--green); }
 }
 .toast.hidden { display: none; }
 
+/* 整卷浏览 */
+.browse-top {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 0; margin-bottom: 6px;
+  background: linear-gradient(var(--bg) 82%, rgba(244,246,244,0));
+}
+.browse-title { font-size: 17px; font-weight: 700; line-height: 1.3; }
+.browse-sub { color: var(--muted); font-size: 12px; }
+.btn.small { padding: 7px 12px; font-size: 12px; }
+.btn.ghost.on { background: var(--green-soft); border-color: var(--green); color: var(--green); }
+.section-head {
+  margin: 22px 2px 8px; padding-left: 10px;
+  border-left: 3px solid var(--green);
+  font-size: 14px; font-weight: 700; color: var(--green);
+}
+.paper-sep {
+  margin: 26px 0 2px; padding: 6px 10px;
+  background: var(--green-soft); color: var(--green);
+  border-radius: 8px; font-size: 13px; font-weight: 600;
+}
+.browse-q {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 16px; padding: 14px 14px 12px; margin-bottom: 12px;
+}
+.browse-q.starred { border-color: #d9c48a; box-shadow: 0 0 0 1px #f0e4bd inset; }
+.browse-meta { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.browse-meta .num { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 20px; }
+.browse-meta .type { background: var(--green-soft); color: var(--green); padding: 1px 8px; border-radius: 99px; }
+.star {
+  border: 0; background: transparent; font-size: 22px; line-height: 1;
+  color: #c9d2cc; padding: 2px 4px; cursor: pointer;
+}
+.star.on { color: #d3a21f; }
+.browse-opts { margin: 8px 0 4px; }
+.browse-opt {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 7px 10px; margin-bottom: 4px;
+  border-radius: 10px; background: #f8faf8; font-size: 14px;
+}
+.browse-opt .k { color: var(--muted); font-weight: 700; min-width: 16px; }
+.browse-opt.ok { background: var(--green-soft); color: var(--green); }
+.browse-opt.ok .k { color: var(--green); }
+.browse-answer {
+  margin-top: 10px; padding: 10px 12px;
+  background: #f8faf8; border-radius: 10px;
+}
+.browse-answer .label { color: var(--muted); font-size: 11px; margin-bottom: 3px; }
+.browse-answer .body { white-space: pre-wrap; font-size: 14px; color: #33443b; }
+.browse-actions { margin-top: 8px; }
+.tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.tag {
+  display: inline-flex; align-items: center; gap: 2px;
+  background: var(--amber-soft); color: #7a5a12;
+  border-radius: 99px; padding: 2px 4px 2px 9px; font-size: 12px;
+}
+.tag button { border: 0; background: transparent; color: #9b7a2a; font-size: 15px; padding: 0 3px; }
+.tag-add {
+  border: 1px dashed #c8d2cb; background: transparent; color: var(--muted);
+  border-radius: 99px; padding: 3px 10px; font-size: 12px;
+}
+
 @media (min-width: 640px) {
   main#view { padding-left: 22px; padding-right: 22px; }
   .stem { font-size: 18px; }
