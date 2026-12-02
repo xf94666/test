@@ -239,7 +239,7 @@
       '<button class="icon-btn" data-act="sheet">▦</button></div>';
 
     const topic = topicTitle(bank, q.topic);
-    const tags = (q.tags || []).filter((t) => t !== topic && t !== bank.title);
+    const tags = (q.tags || []).filter((t) => t !== topic && !(topic && topic.indexOf(t) === 0));
     html += '<div class="qmeta">' + (TYPE_LABEL[q.type] || q.type) + (topic ? ' · ' + esc(topic) : '') +
       (tags.length ? ' · ' + esc(tags.join(' ')) : '') + '</div>';
     html += '<div class="stem">' + esc(q.stem) + '</div>';

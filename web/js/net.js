@@ -7,7 +7,7 @@
     opt = opt || {};
     if (hasNative()) {
       const body = opt.body == null ? '' : JSON.stringify(opt.body);
-      const text = await Native.api(path, opt.method || 'GET', body);
+      const text = await Native.api('/api/v1' + path, opt.method || 'GET', body);
       if (text == null || text === '') throw new Error('服务器没有响应');
       return text;
     }
