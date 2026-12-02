@@ -76,9 +76,28 @@ Write-Host '> aapt2 link'
   -I $androidJar `
   --manifest $mfGen `
   -R (Join-Path $gen 'res.zip') `
-  -A (Join-Path $gen 'assets') `
   --auto-add-overlay
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link 失败' }
+
+# aapt2 在 Windows 上会把 -A 的目录分隔符写成反斜杠，WebView 的 assets.open("css/app.css") 就找不到。
+# 这里手工把 assets 按正斜杠写进 APK。
+Write-Host '> 写入 assets'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$apkPath = Join-Path $gen 'unsigned.apk'
+$zip = [System.IO.Compression.ZipFile]::Open($apkPath, 'Update')
+foreach ($e in $zip.Entries) {
+  if ($e.FullName -like 'assets*') { $e.Delete() }
+}
+$assetRoot = Join-Path $gen 'assets'
+foreach ($f in Get-ChildItem $assetRoot -Recurse -File) {
+  $rel = $f.FullName.Substring($assetRoot.Length + 1).Replace('\', '/')
+  $entry = $zip.CreateEntry("assets/$rel", [System.IO.Compression.CompressionLevel]::Optimal)
+  $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+  $s = $entry.Open()
+  $s.Write($bytes, 0, $bytes.Length)
+  $s.Dispose()
+}
+$zip.Dispose()
 
 Write-Host '> javac'
 $sources = Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.java | Select-Object -ExpandProperty FullName
