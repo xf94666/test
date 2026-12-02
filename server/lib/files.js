@@ -70,13 +70,25 @@ function withCode(m) {
   });
 }
 
+export function canRead(meta, user) {
+  if (!meta || !user) return false;
+  if (meta.ownerId === user.id) return true;
+  const group = meta.ownerGroup || 'g1';
+  return meta.visibility !== 'private' && group === user.groupId;
+}
+
+export function canWrite(meta, user) {
+  return !!(meta && user && meta.ownerId === user.id);
+}
+
 export function listFiles(dataDir, opt = {}) {
   const q = String(opt.q || '').trim().toLowerCase();
   const category = String(opt.category || '').trim();
-  const userId = String(opt.userId || 'u1');
+  const user = opt.user || { id: String(opt.userId || 'u1'), groupId: String(opt.groupId || 'g1') };
   const trash = !!opt.trash;
   let list = allMeta(dataDir).filter((m) => (trash ? !!m.trashedAt : !m.trashedAt));
-  list = list.filter((m) => m.visibility !== 'private' || m.ownerId === userId);
+  list = list.filter((m) => canRead(m, user));
+  if (trash) list = list.filter((m) => canWrite(m, user));
   if (!trash && category) list = list.filter((m) => m.category === category);
   if (!trash && q) {
     list = list.filter((m) => [m.name, m.code, m.category, (m.tags || []).join(' '), m.note]
@@ -138,6 +150,7 @@ export function saveUpload(dataDir, body = {}) {
       : (old && old.tags) || [],
     note: String(body.note != null ? body.note : (old && old.note) || '').slice(0, 500),
     ownerId: (old && old.ownerId) || String(body.userId || 'u1'),
+    ownerGroup: (old && old.ownerGroup) || String(body.groupId || 'g1'),
     visibility: String(body.visibility || (old && old.visibility) || 'public') === 'private' ? 'private' : 'public',
     rawUpload: !!body.rawUpload,
     version: old ? Number(old.version || 1) + 1 : 1,

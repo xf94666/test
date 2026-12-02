@@ -20,6 +20,7 @@ export function writeBank(dataDir, bank) {
     title: bank.title,
     subject: bank.subject || '',
     ownerId: bank.ownerId || 'u1',
+    ownerGroup: bank.ownerGroup || 'g1',
     version,
     updatedAt: new Date().toISOString(),
     topics: bank.topics || [],
@@ -31,12 +32,14 @@ export function writeBank(dataDir, bank) {
   return meta;
 }
 
-export function listBanks(dataDir) {
+export function listBanks(dataDir, opt = {}) {
   const dir = path.join(dataDir, 'banks');
   if (!fs.existsSync(dir)) return [];
+  const userId = String(opt.userId || '');
   return fs.readdirSync(dir)
     .filter((n) => fs.existsSync(path.join(dir, n, 'meta.json')))
     .map((n) => JSON.parse(fs.readFileSync(path.join(dir, n, 'meta.json'), 'utf8')))
+    .filter((m) => !userId || m.ownerId === userId)
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 }
 

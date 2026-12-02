@@ -8,14 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { docxToLines } from './lib/docx.js';
 import { parseExam } from './lib/exam.js';
 import { ensureDir, writeBank, listBanks, readBank, appendAttempts, stats } from './lib/store.js';
-import { listFiles, getFile, saveUpload, updateFile, deleteFile, restoreFile, purgeFile, categories, readRaw, saveMarked, readMarked } from './lib/files.js';
+import { listFiles, getFile, saveUpload, updateFile, deleteFile, restoreFile, purgeFile, categories, readRaw, saveMarked, readMarked, canRead, canWrite } from './lib/files.js';
+import { accountStatus, authenticate, getInviteCode, login, register } from './lib/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
 const WEB = path.join(ROOT, 'web');
 const DATA = process.env.QUIZBOOK_DATA ? path.resolve(process.env.QUIZBOOK_DATA) : path.join(ROOT, 'data');
 const PORT = Number(process.env.QUIZBOOK_PORT || 8730);
-const USER_ID = 'u1';
 const MAX_BODY = 40 * 1024 * 1024;
 
 ensureDir(DATA);
@@ -63,6 +63,32 @@ async function api(req, res, pathname, query) {
   const override = String(req.headers['x-http-method-override'] || '').toUpperCase();
   if (['PATCH', 'DELETE', 'PUT'].includes(override)) req.method = override;
 
+  if (pathname === '/api/v1/auth/status' && req.method === 'GET') {
+    return json(res, 200, { ok: true, ...accountStatus(DATA) });
+  }
+
+  if (pathname === '/api/v1/auth/register' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    try { return json(res, 200, { ok: true, ...register(DATA, body || {}) }); }
+    catch (e) { return json(res, e.status || 400, { ok: false, error: String(e.message || e) }); }
+  }
+
+  if (pathname === '/api/v1/auth/login' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    try { return json(res, 200, { ok: true, ...login(DATA, body || {}) }); }
+    catch (e) { return json(res, e.status || 401, { ok: false, error: String(e.message || e) }); }
+  }
+
+  const authToken = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '') || query.get('token') || '';
+  const user = authenticate(DATA, authToken);
+  if (!user) return json(res, 401, { ok: false, error: '请先登录' });
+
+  if (pathname === '/api/v1/auth/me') {
+    return json(res, 200, { ok: true, user });
+  }
+
   if (pathname === '/api/v1/meta') {
     return json(res, 200, {
       ok: true,
@@ -70,18 +96,19 @@ async function api(req, res, pathname, query) {
       apiVersion: 1,
       version: readVersion(),
       minShell: 1,
-      userId: USER_ID,
+      user,
     });
   }
 
   if (pathname === '/api/v1/banks' && req.method === 'GET') {
-    return json(res, 200, { ok: true, banks: listBanks(DATA) });
+    return json(res, 200, { ok: true, banks: listBanks(DATA, { userId: user.id }) });
   }
 
   const bankMatch = pathname.match(/^\/api\/v1\/banks\/([A-Za-z0-9_-]+)$/);
   if (bankMatch && req.method === 'GET') {
     const bank = readBank(DATA, bankMatch[1]);
     if (!bank) return json(res, 404, { ok: false, error: 'not found' });
+    if (bank.ownerId !== user.id) return json(res, 403, { ok: false, error: '无权访问这个题库' });
     return json(res, 200, { ok: true, bank });
   }
 
@@ -94,7 +121,7 @@ async function api(req, res, pathname, query) {
       if (buf.length < 1000) return json(res, 400, { ok: false, error: 'file too small' });
       const lines = docxToLines(buf);
       const bank = parseExam(lines, { title: body.name || '导入题库', sourceName: body.name || '' });
-      bank.id = 'bank_' + (body.bankId || shortHash(bank.title));
+      bank.id = 'bank_' + user.id + '_' + (body.bankId || shortHash(bank.title));
       return json(res, 200, { ok: true, bank, lines: lines.length });
     } catch (e) {
       return json(res, 500, { ok: false, error: String(e.message || e) });
@@ -107,8 +134,12 @@ async function api(req, res, pathname, query) {
     if (!body || !body.bank || !Array.isArray(body.bank.questions)) {
       return json(res, 400, { ok: false, error: 'bank.questions missing' });
     }
-    if (!body.bank.id) body.bank.id = 'bank_' + shortHash(body.bank.title || 'bank');
+    if (!body.bank.id) body.bank.id = 'bank_' + user.id + '_' + shortHash(body.bank.title || 'bank');
     if (body.bank.questions.length > 8000) return json(res, 400, { ok: false, error: '题目超过 8000' });
+    const existing = readBank(DATA, body.bank.id);
+    if (existing && existing.ownerId !== user.id) return json(res, 403, { ok: false, error: '无权修改这个题库' });
+    body.bank.ownerId = user.id;
+    body.bank.ownerGroup = user.groupId;
     const meta = writeBank(DATA, body.bank);
     return json(res, 200, { ok: true, meta });
   }
@@ -117,12 +148,12 @@ async function api(req, res, pathname, query) {
     let body;
     try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
     const list = (body && body.attempts) || [];
-    appendAttempts(DATA, (body && body.userId) || USER_ID, list);
+    appendAttempts(DATA, user.id, list);
     return json(res, 200, { ok: true, accepted: list.length });
   }
 
   if (pathname === '/api/v1/stats' && req.method === 'GET') {
-    return json(res, 200, { ok: true, stats: stats(DATA, query.get('userId') || USER_ID) });
+    return json(res, 200, { ok: true, stats: stats(DATA, user.id) });
   }
 
   // ── 资料库 ──────────────────────────────────────────────
@@ -137,17 +168,23 @@ async function api(req, res, pathname, query) {
       files: listFiles(DATA, {
         q: query.get('q') || '',
         category: query.get('category') || '',
-        userId: query.get('userId') || USER_ID,
+        user,
         trash,
       }),
-      trashCount: listFiles(DATA, { userId: query.get('userId') || USER_ID, trash: true }).length,
+      trashCount: listFiles(DATA, { user, trash: true }).length,
     });
   }
 
   if (pathname === '/api/v1/files' && req.method === 'POST') {
     let body;
     try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    if (body && body.id) {
+      const old = getFile(DATA, body.id);
+      if (old && !canWrite(old, user)) return json(res, 403, { ok: false, error: '无权修改这个文件' });
+    }
     try {
+      body.userId = user.id;
+      body.groupId = user.groupId;
       const file = saveUpload(DATA, body || {});
       return json(res, 200, { ok: true, file });
     } catch (e) {
@@ -157,6 +194,8 @@ async function api(req, res, pathname, query) {
 
   const rawMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/raw$/);
   if (rawMatch && req.method === 'GET') {
+    const meta = getFile(DATA, rawMatch[1]);
+    if (!meta || !canRead(meta, user)) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
     const raw = readRaw(DATA, rawMatch[1]);
     if (!raw) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
     const name = String(raw.meta.name || 'file').replace(/["\r\n]/g, '');
@@ -175,6 +214,8 @@ async function api(req, res, pathname, query) {
   if (markMatch && req.method === 'POST') {
     let body;
     try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    const meta = getFile(DATA, markMatch[1]);
+    if (!meta || !canWrite(meta, user)) return json(res, 403, { ok: false, error: '只有文件所有者能保存批注版' });
     try {
       const file = saveMarked(DATA, markMatch[1], body || {});
       return json(res, 200, { ok: true, file });
@@ -185,6 +226,8 @@ async function api(req, res, pathname, query) {
 
   const markedMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/marked$/);
   if (markedMatch && req.method === 'GET') {
+    const meta = getFile(DATA, markedMatch[1]);
+    if (!meta || !canRead(meta, user)) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
     const raw = readMarked(DATA, markedMatch[1]);
     if (!raw) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
     const name = String(raw.mark.name || 'marked.pdf').replace(/["\r\n]/g, '');
@@ -200,6 +243,8 @@ async function api(req, res, pathname, query) {
 
   const restoreMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/restore$/);
   if (restoreMatch && req.method === 'POST') {
+    const meta = getFile(DATA, restoreMatch[1]);
+    if (!meta || !canWrite(meta, user)) return json(res, 403, { ok: false, error: '无权还原这个文件' });
     const file = restoreFile(DATA, restoreMatch[1]);
     if (!file) return json(res, 404, { ok: false, error: 'not found or not trashed' });
     return json(res, 200, { ok: true, file });
@@ -207,6 +252,8 @@ async function api(req, res, pathname, query) {
 
   const purgeMatch = pathname.match(/^\/api\/v1\/files\/([A-Za-z0-9_-]+)\/purge$/);
   if (purgeMatch && req.method === 'DELETE') {
+    const meta = getFile(DATA, purgeMatch[1]);
+    if (!meta || !canWrite(meta, user)) return json(res, 403, { ok: false, error: '无权彻底删除这个文件' });
     const purged = purgeFile(DATA, purgeMatch[1]);
     if (!purged) return json(res, 404, { ok: false, error: 'not found or not trashed' });
     return json(res, 200, { ok: true, purged: true });
@@ -216,18 +263,24 @@ async function api(req, res, pathname, query) {
   if (fileMatch && req.method === 'GET') {
     const file = getFile(DATA, fileMatch[1]);
     if (!file) return json(res, 404, { ok: false, error: 'not found' });
+    if (!canRead(file, user)) return json(res, 403, { ok: false, error: '无权访问这个文件' });
     return json(res, 200, { ok: true, file });
   }
 
   if (fileMatch && req.method === 'PATCH') {
     let body;
     try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    const meta = getFile(DATA, fileMatch[1]);
+    if (!meta || !canWrite(meta, user)) return json(res, 403, { ok: false, error: '无权修改这个文件' });
+    delete body.ownerId;
     const file = updateFile(DATA, fileMatch[1], body || {});
     if (!file) return json(res, 404, { ok: false, error: 'not found' });
     return json(res, 200, { ok: true, file });
   }
 
   if (fileMatch && req.method === 'DELETE') {
+    const meta = getFile(DATA, fileMatch[1]);
+    if (!meta || !canWrite(meta, user)) return json(res, 403, { ok: false, error: '无权删除这个文件' });
     const trashed = deleteFile(DATA, fileMatch[1]);
     if (!trashed) return json(res, 404, { ok: false, error: 'not found or already trashed' });
     return json(res, 200, { ok: true, trashed: true });
@@ -280,4 +333,5 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`QuizBook server: http://localhost:${PORT}`);
   ips.forEach((ip) => console.log(`  局域网: http://${ip}:${PORT}`));
   console.log(`  data: ${DATA}`);
+  console.log(`  群组邀请码: ${getInviteCode(DATA)}（也可用 QUIZBOOK_INVITE 指定）`);
 });
