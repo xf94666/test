@@ -10,7 +10,7 @@
   const MODE_LABEL = { seq: '顺序练习', random: '随机练习', wrong: '错题重练', daily: '每日一练', exam: '模拟考' };
 
   let db = load();
-  let tab = 'home';
+  let tab = 'files';
   let timer = null;
   let pendingBank = null;   // 导入预览中、尚未入库的题库
   let busy = false;
@@ -79,6 +79,12 @@
   }
   function wrongKeysOfBank(bankId) {
     return Object.keys(db.wrong).filter((k) => k.indexOf(bankId + ':') === 0);
+  }
+  function starredKeysOfBank(bankId) {
+    return Object.keys(db.notes).filter((k) => {
+      if (k.indexOf(bankId + ':') !== 0) return false;
+      return !!(db.notes[k] && db.notes[k].star);
+    });
   }
   function noteKey(bankId, qid) { return bankId + ':' + qid; }
   function getNote(bankId, qid) { return db.notes[noteKey(bankId, qid)] || {}; }
@@ -164,7 +170,7 @@
     if (tab === 'wrong') renderWrong();
     else if (tab === 'files') renderFiles();
     else if (tab === 'me') renderMe();
-    else renderHome();
+    else renderFiles();
   }
 
   // ── 首页 ─────────────────────────────────────────────────
@@ -592,29 +598,64 @@
   // ── 错题本 ───────────────────────────────────────────────
   function renderWrong() {
     const bs = banks();
-    const total = Object.keys(db.wrong).length;
-    let html = '<div class="top"><h1>错题<span class="sub">' + total + ' 题</span></h1>' +
+    const wrongTotal = Object.keys(db.wrong).length;
+    const starTotal = Object.keys(db.notes).filter((k) => db.notes[k] && db.notes[k].star).length;
+    let html = '<div class="top"><h1>错题与收藏<span class="sub">错题 ' + wrongTotal + ' · 收藏 ' + starTotal + '</span></h1>' +
       '<button class="icon-btn" data-act="sync">↻</button></div>';
-    if (!total) {
-      html += '<div class="empty"><h2>没有错题</h2><p>连续答对 2 次会自动移出错题本。</p></div>';
+    if (!wrongTotal && !starTotal) {
+      html += '<div class="empty"><h2>这里还是空的</h2><p>做错的题会自动进来；在「浏览整卷」里点星标，也会收藏到这里。</p></div>';
+      if (bs.length) {
+        html += '<div class="card"><p class="bank-title" style="margin-bottom:4px">去题库里挑</p>';
+        bs.forEach((b) => {
+          html += '<div class="row"><span class="k">' + esc(b.title) + '</span>' +
+            '<button class="btn ghost" data-act="browse" data-bank="' + b.id + '">浏览</button></div>';
+        });
+        html += '</div>';
+      }
       view.innerHTML = html;
       return;
     }
     for (const bank of bs) {
       const keys = wrongKeysOfBank(bank.id);
-      if (!keys.length) continue;
+      const stars = starredKeysOfBank(bank.id);
+      if (!keys.length && !stars.length) continue;
       html += '<div class="card"><div class="bank-head"><div style="flex:1"><p class="bank-title">' + esc(bank.title) +
-        '</p><div class="bank-meta">' + keys.length + ' 道错题</div></div>' +
-        '<button class="btn ghost" data-act="start" data-bank="' + bank.id + '" data-mode="wrong">重练</button></div>';
-      for (const k of keys.slice(0, 30)) {
-        const qid = k.split(':')[1];
-        const q = bank.questions.find((x) => x.id === qid);
-        if (!q) continue;
-        const w = db.wrong[k];
-        html += '<div class="q-item"><div class="t">' + esc(q.stem.slice(0, 100)) + '</div>' +
-          '<div class="m"><span>' + esc(topicTitle(bank, q.topic)) + '</span><span class="w">错 ' + (w.count || 1) + ' 次</span></div></div>';
+        '</p><div class="bank-meta">' +
+        (keys.length ? '错题 ' + keys.length : '') +
+        (keys.length && stars.length ? ' · ' : '') +
+        (stars.length ? '收藏 ' + stars.length : '') +
+        '</div></div>' +
+        (keys.length ? '<button class="btn ghost" data-act="start" data-bank="' + bank.id + '" data-mode="wrong">重练</button>' : '') +
+        (stars.length ? '<button class="btn ghost" data-act="browse-marked" data-bank="' + bank.id + '">看收藏</button>' : '') +
+        (bank.questions && bank.questions.length ? '<button class="btn ghost" data-act="browse" data-bank="' + bank.id + '">浏览</button>' : '') +
+        '</div>';
+
+      if (keys.length) {
+        html += '<div class="sec-label">做错的</div>';
+        for (const k of keys.slice(0, 15)) {
+          const qid = k.split(':')[1];
+          const q = bank.questions.find((x) => x.id === qid);
+          if (!q) continue;
+          const w = db.wrong[k];
+          html += '<div class="q-item"><div class="t">' + esc(q.stem.slice(0, 100)) + '</div>' +
+            '<div class="m"><span>' + esc(topicTitle(bank, q.topic)) + '</span><span class="w">错 ' + (w.count || 1) + ' 次</span></div></div>';
+        }
+        if (keys.length > 15) html += '<div class="hint">只显示前 15 条，重练时会带上全部。</div>';
       }
-      if (keys.length > 30) html += '<div class="hint">只显示前 30 条，重练时会带上全部。</div>';
+
+      if (stars.length) {
+        html += '<div class="sec-label">收藏的</div>';
+        for (const k of stars.slice(0, 15)) {
+          const qid = k.split(':')[1];
+          const q = bank.questions.find((x) => x.id === qid);
+          if (!q) continue;
+          const n = db.notes[k] || {};
+          html += '<div class="q-item"><div class="t">' + esc(q.stem.slice(0, 100)) + '</div>' +
+            '<div class="m"><span>' + esc(topicTitle(bank, q.topic)) + '</span><span class="star">★ 收藏' +
+            (n.tags && n.tags.length ? ' · ' + esc(n.tags.slice(0, 2).join(' / ')) : '') + '</span></div></div>';
+        }
+        if (stars.length > 15) html += '<div class="hint">只显示前 15 条，点「看收藏」可以看全部。</div>';
+      }
       html += '</div>';
     }
     view.innerHTML = html;
@@ -1489,6 +1530,11 @@
     if (act === 'browse-exit') { browse = null; render(); return; }
     if (act === 'browse-filter') {
       if (browse) { browse.onlyMarked = !browse.onlyMarked; renderBrowse(); }
+      return;
+    }
+    if (act === 'browse-marked') {
+      browse = { bankId: b.getAttribute('data-bank'), onlyMarked: true };
+      renderBrowse();
       return;
     }
     if (act === 'star') {
