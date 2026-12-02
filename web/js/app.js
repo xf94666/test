@@ -1,0 +1,838 @@
+(function () {
+  'use strict';
+
+  const LS_KEY = 'qb.v1';
+  const $ = (id) => document.getElementById(id);
+  const view = $('view');
+  const modal = $('modal');
+  const modalBody = $('modalBody');
+  const TYPE_LABEL = { single: '单选', multiple: '多选', judge: '判断', fill: '填空', essay: '大题' };
+  const MODE_LABEL = { seq: '顺序练习', random: '随机练习', wrong: '错题重练', daily: '每日一练', exam: '模拟考' };
+
+  let db = load();
+  let tab = 'home';
+  let timer = null;
+  let pendingBank = null;   // 导入预览中、尚未入库的题库
+  let busy = false;
+
+  // ── 基础工具 ─────────────────────────────────────────────
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function ymd(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function today() { return ymd(new Date()); }
+  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+  function fmtDur(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return pad(Math.floor(s / 60)) + ':' + pad(s % 60);
+  }
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.remove('hidden');
+    clearTimeout(t._h);
+    t._h = setTimeout(() => t.classList.add('hidden'), 2200);
+  }
+
+  // ── 本地存储 ─────────────────────────────────────────────
+  function load() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch (e) {}
+    if (!d || typeof d !== 'object') d = {};
+    if (!d.banks || typeof d.banks !== 'object') d.banks = {};
+    if (!Array.isArray(d.attempts)) d.attempts = [];
+    if (!d.wrong || typeof d.wrong !== 'object') d.wrong = {};
+    if (!d.settings || typeof d.settings !== 'object') d.settings = {};
+    if (typeof d.settings.goal !== 'number') d.settings.goal = 20;
+    if (d.session && !Array.isArray(d.session.ids)) d.session = null;
+    return d;
+  }
+  function save() {
+    try {
+      if (db.attempts.length > 3000) db.attempts = db.attempts.slice(-3000);
+      localStorage.setItem(LS_KEY, JSON.stringify(db));
+    } catch (e) { toast('本地存储不足，请清理数据'); }
+  }
+
+  // ── 数据访问 ─────────────────────────────────────────────
+  function banks() {
+    return Object.keys(db.banks).map((k) => db.banks[k]).sort((a, b) =>
+      String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  }
+  function topicTitle(bank, id) {
+    const t = (bank.topics || []).find((x) => x.id === id);
+    return t ? t.title : '';
+  }
+  function wrongKeysOfBank(bankId) {
+    return Object.keys(db.wrong).filter((k) => k.indexOf(bankId + ':') === 0);
+  }
+  function bankStats(bank) {
+    const atts = db.attempts.filter((a) => a.bankId === bank.id);
+    const doneSet = {};
+    atts.forEach((a) => { doneSet[a.qid] = 1; });
+    const correct = atts.filter((a) => a.correct).length;
+    return {
+      attempts: atts.length,
+      done: Object.keys(doneSet).length,
+      total: (bank.questions || []).length,
+      correct,
+      rate: atts.length ? Math.round((correct / atts.length) * 100) : 0,
+      wrong: wrongKeysOfBank(bank.id).length,
+    };
+  }
+  function todayAttempts() {
+    const d = today();
+    return db.attempts.filter((a) => String(a.at || '').slice(0, 10) === d);
+  }
+
+  // ── 题库同步 / 上传记录 ──────────────────────────────────
+  async function syncBanks(quiet) {
+    try {
+      const r = await QB.api('/banks');
+      const list = (r && r.banks) || [];
+      let changed = 0;
+      for (const meta of list) {
+        const local = db.banks[meta.id];
+        if (!local || (local.version || 0) < (meta.version || 0)) {
+          const one = await QB.api('/banks/' + meta.id);
+          if (one && one.bank) { db.banks[meta.id] = one.bank; changed++; }
+        }
+      }
+      save();
+      if (!quiet) toast(changed ? '已同步 ' + changed + ' 个题库' : '题库已是最新');
+      render();
+      return true;
+    } catch (e) {
+      if (!quiet) toast('连不上服务器：' + e.message);
+      return false;
+    }
+  }
+
+  async function flushAttempts() {
+    const pending = db.attempts.filter((a) => !a.synced);
+    if (!pending.length) return;
+    try {
+      await QB.api('/attempts', { method: 'POST', body: { attempts: pending.slice(-200) } });
+      db.attempts.forEach((a) => { if (!a.synced) a.synced = true; });
+      save();
+    } catch (e) { /* 离线，下次再传 */ }
+  }
+
+  // ── 路由 ─────────────────────────────────────────────────
+  function showTab(name) {
+    tab = name;
+    Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), (b) => {
+      b.classList.toggle('on', b.getAttribute('data-tab') === name);
+    });
+    render();
+  }
+
+  function render() {
+    if (db.session) { renderQuiz(); return; }
+    if (tab === 'wrong') renderWrong();
+    else if (tab === 'me') renderMe();
+    else renderHome();
+  }
+
+  // ── 首页 ─────────────────────────────────────────────────
+  function renderHome() {
+    const bs = banks();
+    const today = todayAttempts();
+    const correctToday = today.filter((a) => a.correct).length;
+    const goal = db.settings.goal || 20;
+
+    let html = '<div class="top"><h1>刷题<span class="sub">今日 ' + today.length + ' / ' + goal + ' 题</span></h1>' +
+      '<button class="icon-btn" data-act="sync" title="同步">↻</button></div>';
+
+    if (!bs.length) {
+      html += '<div class="empty"><h2>还没有题库</h2><p>去「我的」导入一份 Word 复习资料，<br>或者先同步服务器上已有的题库。</p>' +
+        '<button class="btn primary" data-act="go-me">去导入</button></div>';
+      view.innerHTML = html;
+      return;
+    }
+
+    html += '<div class="stat-row" style="margin:0 2px 12px"><span><b>' + today.length + '</b>今日题数</span>' +
+      '<span><b>' + (today.length ? Math.round((correctToday / today.length) * 100) : 0) + '%</b>今日正确率</span>' +
+      '<span><b>' + bs.length + '</b>个题库</span></div>';
+
+    for (const b of bs) {
+      const st = bankStats(b);
+      const resume = db.session && db.session.bankId === b.id;
+      const rate = st.rate;
+      html += '<div class="card">' +
+        '<div class="bank-head"><div style="flex:1"><p class="bank-title">' + esc(b.title) + '</p>' +
+        '<div class="bank-meta">共 ' + st.total + ' 题 · 已做 ' + st.done + ' 题 · ' + (st.wrong ? '错题 ' + st.wrong : '暂无错题') + '</div></div>' +
+        '<span class="pill">v' + (b.version || 1) + '</span></div>' +
+        '<div class="bar"><i style="width:' + (st.total ? Math.round((st.done / st.total) * 100) : 0) + '%"></i></div>' +
+        '<div class="stat-row"><span><b>' + rate + '%</b>正确率</span><span><b>' + st.attempts + '</b>答题记录</span></div>' +
+        '<div class="actions">' +
+        (resume
+          ? '<button class="btn primary" data-act="resume">继续上次（' + (db.session.idx + 1) + '/' + db.session.ids.length + '）</button>'
+          : '<button class="btn primary" data-act="start" data-bank="' + b.id + '" data-mode="seq">顺序练习</button>') +
+        '<button class="btn" data-act="start" data-bank="' + b.id + '" data-mode="random">随机 20 题</button>' +
+        (st.wrong ? '<button class="btn ghost" data-act="start" data-bank="' + b.id + '" data-mode="wrong">错题 ' + st.wrong + '</button>' : '') +
+        '</div></div>';
+    }
+    view.innerHTML = html;
+  }
+
+  // ── 练习会话 ─────────────────────────────────────────────
+  function shuffle(a) {
+    const out = a.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = out[i]; out[i] = out[j]; out[j] = t;
+    }
+    return out;
+  }
+
+  function startSession(bankId, mode) {
+    const bank = db.banks[bankId];
+    if (!bank || !bank.questions || !bank.questions.length) { toast('这个题库还没有题目'); return; }
+    let ids = [];
+    if (mode === 'wrong') {
+      ids = wrongKeysOfBank(bankId).map((k) => k.split(':')[1]);
+      ids = ids.filter((id) => bank.questions.some((q) => q.id === id));
+    } else {
+      ids = bank.questions.map((q) => q.id);
+    }
+    if (!ids.length) { toast('没有可练的题'); return; }
+    if (mode === 'random') ids = shuffle(ids).slice(0, 20);
+    db.session = {
+      bankId, mode, ids, idx: 0, startedAt: Date.now(), qStart: Date.now(),
+      results: {}, draft: {}, draftEssay: {}, scoreDraft: {},
+    };
+    save();
+    renderQuiz();
+  }
+
+  function resumeSession() {
+    if (!db.session) return;
+    if (!db.banks[db.session.bankId]) { db.session = null; save(); render(); return; }
+    renderQuiz();
+  }
+
+  function endSession() {
+    db.session = null;
+    save();
+    render();
+  }
+
+  // ── 做题页 ───────────────────────────────────────────────
+  function renderQuiz() {
+    const s = db.session;
+    const bank = db.banks[s.bankId];
+    if (!bank) { endSession(); return; }
+    if (s.idx >= s.ids.length) { renderSummary(); return; }
+
+    const q = bank.questions.find((x) => x.id === s.ids[s.idx]);
+    if (!q) { s.idx++; save(); renderQuiz(); return; }
+    const res = s.results[q.id];
+
+    let html = '<div class="quiz-top">' +
+      '<button class="icon-btn" data-act="exit">✕</button>' +
+      '<div class="grow" style="text-align:center"><span class="pill">' + (s.idx + 1) + ' / ' + s.ids.length + '</span> ' +
+      '<span class="pill" id="timer">00:00</span></div>' +
+      '<button class="icon-btn" data-act="sheet">▦</button></div>';
+
+    const topic = topicTitle(bank, q.topic);
+    const tags = (q.tags || []).filter((t) => t !== topic && t !== bank.title);
+    html += '<div class="qmeta">' + (TYPE_LABEL[q.type] || q.type) + (topic ? ' · ' + esc(topic) : '') +
+      (tags.length ? ' · ' + esc(tags.join(' ')) : '') + '</div>';
+    html += '<div class="stem">' + esc(q.stem) + '</div>';
+
+    html += renderAnswerArea(q, s, res);
+    html += renderResult(res, q);
+    html += renderNav(s, res);
+
+    view.innerHTML = html;
+    startTimer();
+    if (!res && q.type === 'fill') {
+      const input = view.querySelector('#fillInput');
+      if (input) setTimeout(() => input.focus(), 60);
+    }
+  }
+
+  function renderAnswerArea(q, s, res) {
+    if (q.type === 'single' || q.type === 'multiple') {
+      const draft = s.draft[q.id] || [];
+      const chosen = res ? (res.choice || []) : draft;
+      const judged = !!res;
+      return '<div id="opts">' + (q.options || []).map((o) => {
+        let c = 'opt';
+        const isChosen = chosen.indexOf(o.k) >= 0;
+        if (!judged && isChosen) c += ' sel';
+        if (judged && q.answer && q.answer.indexOf(o.k) >= 0) c += ' ok';
+        if (judged && isChosen && q.answer && q.answer.indexOf(o.k) < 0) c += ' bad';
+        return '<button class="' + c + '" data-act="opt" data-k="' + o.k + '"' + (judged ? ' disabled' : '') + '>' +
+          '<span class="k">' + esc(o.k) + '</span><span>' + esc(o.t) + '</span></button>';
+      }).join('') + '</div>' +
+        (q.type === 'multiple' && !judged
+          ? '<div class="bottom-actions"><button class="btn primary" data-act="submit-multi">提交答案</button></div>'
+          : '');
+    }
+
+    if (q.type === 'judge') {
+      const chosen = res ? (res.choice || []) : [];
+      const mk = (k, label) => {
+        let c = 'opt';
+        if (!res && chosen.indexOf(k) >= 0) c += ' sel';
+        if (res && q.answer && q.answer[0] === k) c += ' ok';
+        if (res && chosen.indexOf(k) >= 0 && q.answer && q.answer[0] !== k) c += ' bad';
+        return '<button class="' + c + '" data-act="opt" data-k="' + k + '"' + (res ? ' disabled' : '') + '>' +
+          '<span class="k">' + k + '</span><span>' + label + '</span></button>';
+      };
+      return '<div class="judge-row">' + mk('T', '正确') + mk('F', '错误') + '</div>';
+    }
+
+    if (q.type === 'fill') {
+      const val = res ? (res.choice || [])[0] || '' : '';
+      return '<input id="fillInput" class="fill-box" type="text" placeholder="填答案，多个同义答案用「|」分隔" ' +
+        'value="' + esc(val) + '"' + (res ? ' disabled' : '') + '>' +
+        (!res ? '<div class="bottom-actions"><button class="btn primary" data-act="submit-fill">提交</button></div>' : '');
+    }
+
+    if (q.type === 'essay') {
+      const text = (s.draftEssay[q.id] || '');
+      const revealed = !!s.revealed;
+      const score = s.scoreDraft[q.id] != null ? s.scoreDraft[q.id] : (q.maxScore || 5);
+      const max = q.maxScore || 5;
+      let html = '<textarea class="essay-box" id="essayInput" placeholder="写要点就行，不用整段照抄"' + (res ? ' disabled' : '') + '>' + esc(text) + '</textarea>';
+      if (!res && !revealed) {
+        html += '<div class="bottom-actions"><button class="btn" data-act="reveal">查看参考答案</button></div>';
+      }
+      if (!res && revealed) {
+        html += '<div class="reveal-card"><div class="label">参考答案</div>' + esc((q.answer || []).join('\n') || '（题库未填参考答案）') +
+          ((q.explain) ? '\n\n<div class="label" style="margin-top:10px">评分要点 / 解析</div>' + esc(q.explain) : '') + '</div>';
+        html += '<div class="score-row"><button class="icon-btn step" data-act="score-minus">−</button>' +
+          '<div class="score-num" id="scoreNum">' + score + '<small> / ' + max + '</small></div>' +
+          '<button class="icon-btn step" data-act="score-plus">＋</button></div>' +
+          '<div class="bottom-actions"><button class="btn primary" data-act="submit-essay">记下这个分数</button></div>';
+      }
+      return html;
+    }
+
+    return '';
+  }
+
+  function renderNav(s, res) {
+    let html = '<div class="bottom-actions">';
+    html += '<button class="btn" data-act="prev"' + (s.idx === 0 ? ' disabled' : '') + '>上一题</button>';
+    if (res) {
+      html += '<button class="btn primary" data-act="next">' + (s.idx + 1 >= s.ids.length ? '交卷' : '下一题') + '</button>';
+    } else {
+      html += '<button class="btn" data-act="skip">跳过</button>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderResult(res, q) {
+    if (!res) return '';
+    if (q.type === 'essay') {
+      return '<div class="result neutral"><b>自评 ' + res.score + ' / ' + (res.max || q.maxScore || 5) + '</b>' +
+        '<br>' + esc((q.answer || []).join('\n')) +
+        (q.explain ? '\n\n' + esc(q.explain) : '') + '</div>';
+    }
+    const ok = res.correct;
+    const your = (res.choice || []).join('');
+    const ans = (q.answer || []).join('');
+    return '<div class="result ' + (ok ? 'ok' : 'bad') + '"><b>' + (ok ? '回答正确' : '回答错误') + '</b>' +
+      '<br>我的答案：' + esc(your || '（未填）') + '　正确答案：' + esc(ans) +
+      (q.explain ? '\n' + esc(q.explain) : '') + '</div>';
+  }
+
+  // ── 判分 ─────────────────────────────────────────────────
+  function normFill(s) {
+    return String(s || '')
+      .replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+      .replace(/\s+/g, '')
+      .replace(/[，。；、,.;:：""''（）()]/g, '')
+      .toLowerCase();
+  }
+
+  function grade(q, choice) {
+    if (q.type === 'single') return choice.length === 1 && (q.answer || []).length === 1 && q.answer[0] === choice[0];
+    if (q.type === 'multiple') {
+      const a = (q.answer || []).slice().sort().join('');
+      const c = choice.slice().sort().join('');
+      return a.length > 0 && a === c;
+    }
+    if (q.type === 'judge') return (q.answer || [])[0] === choice[0];
+    if (q.type === 'fill') {
+      const vals = (q.answer || []).map(normFill);
+      const v = normFill(choice[0]);
+      return vals.length > 0 && v.length > 0 && vals.some((x) => x === v);
+    }
+    return false;
+  }
+
+  function submitAnswer(q, choice) {
+    const s = db.session;
+    const correct = grade(q, choice);
+    s.results[q.id] = { choice, correct: correct, at: Date.now() };
+    s.draft[q.id] = choice;
+    recordAttempt(q, correct, null);
+    save();
+    renderQuiz();
+  }
+
+  function submitEssay(q, score) {
+    const s = db.session;
+    const max = q.maxScore || 5;
+    const correct = score >= max * 0.6;
+    s.results[q.id] = { choice: [], correct: correct, score: score, max: max, essay: true };
+    recordAttempt(q, correct, { score, max });
+    save();
+    renderQuiz();
+  }
+
+  function recordAttempt(q, correct, extra) {
+    const s = db.session;
+    const a = {
+      id: uid(),
+      bankId: s.bankId,
+      qid: q.id,
+      at: new Date().toISOString(),
+      correct: !!correct,
+      ms: s.qStart ? Date.now() - s.qStart : 0,
+      mode: s.mode,
+    };
+    if (extra) { a.score = extra.score; a.max = extra.max; }
+    db.attempts.push(a);
+
+    const key = s.bankId + ':' + q.id;
+    if (!correct) {
+      const w = db.wrong[key] || { count: 0, streak: 0, at: '' };
+      w.count++; w.streak = 0; w.at = a.at;
+      db.wrong[key] = w;
+    } else if (db.wrong[key]) {
+      const w = db.wrong[key];
+      w.streak = (w.streak || 0) + 1;
+      if (w.streak >= 2) delete db.wrong[key];
+      else db.wrong[key] = w;
+    }
+    flushAttempts();
+  }
+
+  function startTimer() {
+    clearInterval(timer);
+    const tick = () => {
+      const el = $('timer');
+      if (!el || !db.session) return;
+      el.textContent = fmtDur(Date.now() - db.session.startedAt);
+    };
+    tick();
+    timer = setInterval(tick, 1000);
+  }
+
+  // ── 交卷 ─────────────────────────────────────────────────
+  function renderSummary() {
+    clearInterval(timer);
+    const s = db.session;
+    const bank = db.banks[s.bankId];
+    const results = Object.keys(s.results).map((k) => s.results[k]);
+    const answered = results.length;
+    const correct = results.filter((r) => r.correct).length;
+    const wrong = results.filter((r) => !r.correct);
+    const ms = Date.now() - s.startedAt;
+
+    let html = '<div class="top"><h1>练习结果</h1></div>' +
+      '<div class="card"><div class="stat-row" style="justify-content:space-around;text-align:center;font-size:13px">' +
+      '<span><b style="display:block;font-size:26px">' + correct + '</b>答对</span>' +
+      '<span><b style="display:block;font-size:26px">' + wrong.length + '</b>答错</span>' +
+      '<span><b style="display:block;font-size:26px">' + (answered ? Math.round((correct / answered) * 100) : 0) + '%</b>正确率</span>' +
+      '<span><b style="display:block;font-size:26px">' + fmtDur(ms) + '</b>用时</span></div></div>';
+
+    if (wrong.length) {
+      html += '<div class="card"><div class="group-title" style="margin-top:0">这些题需要回看</div>';
+      for (const r of wrong) {
+        const q = bank.questions.find((x) => x.id === r.qid);
+        if (!q) continue;
+        html += '<div class="q-item"><div class="t">' + esc(q.stem.slice(0, 120)) + '</div>' +
+          '<div class="m"><span>' + esc(topicTitle(bank, q.topic)) + '</span>' +
+          (q.type !== 'essay' ? '<span>正确答案 ' + esc((q.answer || []).join('')) + '</span>' : '') + '</div></div>';
+      }
+      html += '</div>';
+    }
+
+    html += '<div class="bottom-actions"><button class="btn" data-act="exit">返回题库</button>' +
+      (wrong.length ? '<button class="btn primary" data-act="retry-wrong">重练错题</button>' : '') + '</div>';
+    view.innerHTML = html;
+  }
+
+  // ── 错题本 ───────────────────────────────────────────────
+  function renderWrong() {
+    const bs = banks();
+    const total = Object.keys(db.wrong).length;
+    let html = '<div class="top"><h1>错题<span class="sub">' + total + ' 题</span></h1>' +
+      '<button class="icon-btn" data-act="sync">↻</button></div>';
+    if (!total) {
+      html += '<div class="empty"><h2>没有错题</h2><p>连续答对 2 次会自动移出错题本。</p></div>';
+      view.innerHTML = html;
+      return;
+    }
+    for (const bank of bs) {
+      const keys = wrongKeysOfBank(bank.id);
+      if (!keys.length) continue;
+      html += '<div class="card"><div class="bank-head"><div style="flex:1"><p class="bank-title">' + esc(bank.title) +
+        '</p><div class="bank-meta">' + keys.length + ' 道错题</div></div>' +
+        '<button class="btn ghost" data-act="start" data-bank="' + bank.id + '" data-mode="wrong">重练</button></div>';
+      for (const k of keys.slice(0, 30)) {
+        const qid = k.split(':')[1];
+        const q = bank.questions.find((x) => x.id === qid);
+        if (!q) continue;
+        const w = db.wrong[k];
+        html += '<div class="q-item"><div class="t">' + esc(q.stem.slice(0, 100)) + '</div>' +
+          '<div class="m"><span>' + esc(topicTitle(bank, q.topic)) + '</span><span class="w">错 ' + (w.count || 1) + ' 次</span></div></div>';
+      }
+      if (keys.length > 30) html += '<div class="hint">只显示前 30 条，重练时会带上全部。</div>';
+      html += '</div>';
+    }
+    view.innerHTML = html;
+  }
+
+  // ── 我的 ─────────────────────────────────────────────────
+  function serverLabel() {
+    try {
+      if (QB.hasNative() && window.Native.server) return window.Native.server();
+      return location.origin + '（同源）';
+    } catch (e) { return '未配置'; }
+  }
+
+  function renderMe() {
+    const all = db.attempts;
+    const correct = all.filter((a) => a.correct).length;
+    const days = {};
+    all.forEach((a) => { days[String(a.at || '').slice(0, 10)] = 1; });
+    const bs = banks();
+    const totalQ = bs.reduce((n, b) => n + (b.questions || []).length, 0);
+
+    let html = '<div class="top"><h1>我的</h1></div>' +
+      '<div class="card">' +
+      '<div class="row"><span class="k">服务器</span><span class="v" style="max-width:52%;text-align:right;word-break:break-all">' + esc(serverLabel()) + '</span></div>' +
+      '<div class="row"><span class="k">缓存题库</span><span class="v">' + bs.length + ' 个 · ' + totalQ + ' 题</span></div>' +
+      '<div class="row"><span class="k">累计做题</span><span class="v">' + all.length + ' 题 · 正确率 ' + (all.length ? Math.round((correct / all.length) * 100) : 0) + '%</span></div>' +
+      '<div class="row"><span class="k">练习天数</span><span class="v">' + Object.keys(days).length + ' 天</span></div>' +
+      '<div class="actions" style="margin-top:12px">' +
+      '<button class="btn" data-act="edit-server">改服务器地址</button>' +
+      '<button class="btn ghost" data-act="sync">同步题库</button></div></div>';
+
+    html += '<div class="card"><p class="bank-title" style="margin-bottom:4px">导入题库</p>' +
+      '<div class="hint">支持 .docx 试卷：按「一、单项选择题 / 二、填空题 / 三、判断题 / 四、简答题…」和「【1】答案」自动切题，导入后先预览再入库。</div>' +
+      '<div class="actions"><button class="btn primary" data-act="pick-docx">选择 Word 文件</button></div></div>';
+
+    html += '<div class="card"><p class="bank-title" style="margin-bottom:4px">数据</p>' +
+      '<div class="hint">答题记录会尝试同步到服务器；离线时留在本机，联网后补传。</div>' +
+      '<div class="actions"><button class="btn danger" data-act="clear">清空本地数据</button></div></div>';
+
+    html += '<div class="hint" style="text-align:center;margin-top:20px">QuizBook 0.0.1 · 手机刷题</div>';
+    view.innerHTML = html;
+  }
+
+  // ── 弹层 ─────────────────────────────────────────────────
+  function openModal(html) {
+    modalBody.innerHTML = html;
+    modal.classList.remove('hidden');
+  }
+  function closeModal() {
+    modal.classList.add('hidden');
+    modalBody.innerHTML = '';
+  }
+
+  function openSheet() {
+    const s = db.session;
+    const bank = db.banks[s.bankId];
+    let html = '<h3>答题卡</h3><div class="sub">' + esc(bank.title) + ' · ' + s.ids.length + ' 题</div><div class="sheet">';
+    s.ids.forEach((id, i) => {
+      const r = s.results[id];
+      let c = '';
+      if (r) c = r.correct ? 'ok' : 'bad';
+      if (i === s.idx) c += ' cur';
+      html += '<button class="' + c + '" data-act="jump" data-i="' + i + '">' + (i + 1) + '</button>';
+    });
+    html += '</div><div class="actions"><button class="btn" data-act="close-modal">关闭</button></div>';
+    openModal(html);
+  }
+
+  function openServerModal() {
+    const cur = QB.hasNative() ? (window.Native.server ? window.Native.server() : '') : '';
+    openModal('<h3>服务器地址</h3><div class="sub">局域网里填 http://电脑IP:8730；平板用 USB 测试可以填 http://127.0.0.1:8730（配合 adb reverse）。</div>' +
+      '<input class="text" id="serverInput" value="' + esc(cur) + '" placeholder="http://192.168.1.10:8730">' +
+      '<div class="actions"><button class="btn" data-act="close-modal">取消</button><button class="btn primary" data-act="save-server">保存并测试</button></div>');
+  }
+
+  // ── 导入 ─────────────────────────────────────────────────
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => {
+        const s = String(r.result || '');
+        resolve(s.slice(s.indexOf(',') + 1));
+      };
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  }
+
+  async function importDocx(file) {
+    if (!file) return;
+    if (busy) return;
+    busy = true;
+    openModal('<h3>正在解析…</h3><div class="sub">' + esc(file.name) + ' · ' + Math.round(file.size / 1024) + ' KB</div><div class="hint">上传到服务器切题，请稍等。</div>');
+    try {
+      const data = await fileToBase64(file);
+      const r = await QB.api('/import/docx', { method: 'POST', body: { name: file.name, data } });
+      pendingBank = r.bank;
+      showImportPreview(r.bank, r.lines);
+    } catch (e) {
+      closeModal();
+      toast('导入失败：' + e.message);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function showImportPreview(bank, lines) {
+    const rep = bank.report || {};
+    const types = rep.byType || {};
+    const warns = rep.warnings || [];
+    let html = '<h3>解析完成</h3><div class="sub">' + esc(bank.title) + ' · 源文件 ' + lines + ' 行</div>' +
+      '<div class="stat-row" style="gap:18px;margin-bottom:10px">' +
+      '<span><b>' + (rep.total || 0) + '</b>题</span>' +
+      Object.keys(types).map((k) => '<span><b>' + types[k] + '</b>' + (TYPE_LABEL[k] || k) + '</span>').join('') +
+      '<span><b style="color:' + (warns.length ? 'var(--amber)' : 'var(--green)') + '">' + warns.length + '</b>警告</span></div>';
+
+    if (warns.length) {
+      html += '<div class="reveal-card" style="border-style:solid;border-color:#efe0c2;background:#fdf8ec">';
+      for (const w of warns.slice(0, 8)) {
+        html += '<div style="font-size:13px">' + warnText(w) + '</div>';
+      }
+      if (warns.length > 8) html += '<div class="hint">还有 ' + (warns.length - 8) + ' 条，入库后可以在题库里再改。</div>';
+      html += '</div>';
+    }
+
+    html += '<div class="group-title">先看一眼题干</div>';
+    for (const q of (bank.questions || []).slice(0, 4)) {
+      html += '<div class="q-item"><div class="t">' + esc(q.stem.slice(0, 90)) + '</div>' +
+        '<div class="m"><span>' + (TYPE_LABEL[q.type] || q.type) + '</span><span>' + esc((q.answer || []).join('') || '无答案') + '</span></div></div>';
+    }
+    html += '<div class="bottom-actions"><button class="btn" data-act="close-modal">取消</button>' +
+      '<button class="btn primary" data-act="publish-import">确认入库</button></div>';
+    openModal(html);
+  }
+
+  function warnText(w) {
+    if (w.kind === 'missing_answer') return '第 ' + (w.paper || '') + ' 卷 第 ' + w.num + ' 题缺答案：' + esc(w.stem || '');
+    if (w.kind === 'bad_options') return '第 ' + (w.paper || '') + ' 卷 第 ' + w.num + ' 题选项少于 2 个';
+    if (w.kind === 'answer_not_in_options') return '第 ' + (w.paper || '') + ' 卷 第 ' + w.num + ' 题答案 ' + esc(w.answer) + ' 不在选项里';
+    if (w.kind === 'duplicate') return '第 ' + (w.paper || '') + ' 卷 第 ' + w.num + ' 题与 ' + esc(w.dupOf || '') + ' 重复';
+    return esc(JSON.stringify(w));
+  }
+
+  async function publishImport() {
+    if (!pendingBank) return;
+    try {
+      const r = await QB.api('/banks', { method: 'POST', body: { bank: pendingBank } });
+      const meta = r.meta || {};
+      pendingBank.version = meta.version || 1;
+      pendingBank.updatedAt = meta.updatedAt || new Date().toISOString();
+      db.banks[pendingBank.id] = pendingBank;
+      save();
+      pendingBank = null;
+      closeModal();
+      toast('已入库，可以开始刷了');
+      showTab('home');
+    } catch (e) {
+      toast('入库失败：' + e.message);
+    }
+  }
+
+  // ── 事件 ─────────────────────────────────────────────────
+  document.addEventListener('click', function (e) {
+    const tabBtn = e.target.closest('#tabs button');
+    if (tabBtn) {
+      if (db.session) { save(); db.session = null; }
+      clearInterval(timer);
+      showTab(tabBtn.getAttribute('data-tab'));
+      return;
+    }
+
+    const b = e.target.closest('[data-act]');
+    if (!b) {
+      if (e.target === modal) closeModal();
+      return;
+    }
+    const act = b.getAttribute('data-act');
+
+    if (act === 'sync') { syncBanks(false); return; }
+    if (act === 'go-me') { showTab('me'); return; }
+    if (act === 'start') {
+      const bankId = b.getAttribute('data-bank');
+      const mode = b.getAttribute('data-mode');
+      startSession(bankId, mode);
+      return;
+    }
+    if (act === 'resume') { resumeSession(); return; }
+    if (act === 'exit') {
+      if (db.session && db.session.idx < db.session.ids.length) {
+        if (!confirm('退出练习？进度会保留。')) return;
+      }
+      save();
+      clearInterval(timer);
+      db.session = null;
+      save();
+      render();
+      return;
+    }
+
+    const s = db.session;
+    if (!s) return;
+    const bank = db.banks[s.bankId];
+    const q = bank && bank.questions.find((x) => x.id === s.ids[s.idx]);
+    if (!q && ['opt', 'submit-multi', 'submit-fill', 'reveal', 'score-minus', 'score-plus', 'submit-essay', 'prev', 'next', 'skip'].indexOf(act) >= 0) return;
+
+    if (act === 'opt') {
+      const k = b.getAttribute('data-k');
+      if (s.results[q.id]) return;
+      if (q.type === 'single') submitAnswer(q, [k]);
+      else if (q.type === 'judge') submitAnswer(q, [k]);
+      else if (q.type === 'multiple') {
+        const cur = (s.draft[q.id] || []).slice();
+        const i = cur.indexOf(k);
+        if (i >= 0) cur.splice(i, 1); else cur.push(k);
+        s.draft[q.id] = cur;
+        save();
+        renderQuiz();
+      }
+      return;
+    }
+    if (act === 'submit-multi') {
+      const cur = s.draft[q.id] || [];
+      if (!cur.length) { toast('先选答案'); return; }
+      submitAnswer(q, cur);
+      return;
+    }
+    if (act === 'submit-fill') {
+      const input = $('fillInput');
+      const v = input ? input.value.trim() : '';
+      if (!v) { toast('先填答案'); return; }
+      submitAnswer(q, [v]);
+      return;
+    }
+    if (act === 'reveal') {
+      s.revealed = true;
+      const ta = $('essayInput');
+      if (ta) s.draftEssay[q.id] = ta.value;
+      save();
+      renderQuiz();
+      return;
+    }
+    if (act === 'score-minus' || act === 'score-plus') {
+      const max = q.maxScore || 5;
+      let v = s.scoreDraft[q.id] != null ? s.scoreDraft[q.id] : max;
+      v += (act === 'score-plus' ? 0.5 : -0.5);
+      v = Math.max(0, Math.min(max, Math.round(v * 2) / 2));
+      s.scoreDraft[q.id] = v;
+      save();
+      renderQuiz();
+      return;
+    }
+    if (act === 'submit-essay') {
+      const ta = $('essayInput');
+      if (ta) s.draftEssay[q.id] = ta.value;
+      submitEssay(q, s.scoreDraft[q.id] != null ? s.scoreDraft[q.id] : (q.maxScore || 5));
+      return;
+    }
+    if (act === 'prev') {
+      if (s.idx > 0) { s.idx--; s.qStart = Date.now(); s.revealed = false; save(); renderQuiz(); }
+      return;
+    }
+    if (act === 'next' || act === 'skip') {
+      if (act === 'skip' && !confirm('跳过这一题？')) return;
+      s.idx++;
+      s.qStart = Date.now();
+      s.revealed = false;
+      save();
+      if (s.idx >= s.ids.length) renderSummary(); else renderQuiz();
+      return;
+    }
+    if (act === 'sheet') { openSheet(); return; }
+    if (act === 'jump') {
+      s.idx = Number(b.getAttribute('data-i'));
+      s.qStart = Date.now();
+      s.revealed = false;
+      closeModal();
+      save();
+      renderQuiz();
+      return;
+    }
+    if (act === 'retry-wrong') {
+      const bankId = s.bankId;
+      db.session = null;
+      startSession(bankId, 'wrong');
+      return;
+    }
+    if (act === 'close-modal') { closeModal(); return; }
+    if (act === 'edit-server') { openServerModal(); return; }
+    if (act === 'save-server') {
+      const val = ($('serverInput') || {}).value || '';
+      if (QB.hasNative() && window.Native.setServer) {
+        Native.setServer(val.trim());
+        closeModal();
+        toast('已保存，正在测试…');
+        syncBanks(false);
+      } else {
+        toast('当前是网页版，服务器地址由访问地址决定');
+      }
+      return;
+    }
+    if (act === 'pick-docx') {
+      const input = $('fileDocx');
+      if (input) input.click();
+      return;
+    }
+    if (act === 'publish-import') { publishImport(); return; }
+    if (act === 'clear') {
+      if (!confirm('清空本机的题库、答题记录和错题？服务器上的不受影响。')) return;
+      localStorage.removeItem(LS_KEY);
+      db = load();
+      pendingBank = null;
+      toast('已清空');
+      showTab('home');
+      return;
+    }
+  });
+
+  // 大题输入实时保存，重渲染不丢
+  document.addEventListener('input', function (e) {
+    if (e.target && e.target.id === 'essayInput' && db.session) {
+      const q = db.banks[db.session.bankId].questions.find((x) => x.id === db.session.ids[db.session.idx]);
+      if (q) { db.session.draftEssay[q.id] = e.target.value; }
+    }
+  });
+
+  // 文件选择
+  const fileInput = $('fileDocx');
+  if (fileInput) fileInput.addEventListener('change', function () {
+    const f = this.files && this.files[0];
+    this.value = '';
+    if (f) importDocx(f);
+  });
+
+  // 启动
+  function init() {
+    showTab('home');
+    try {
+      if (QB.hasNative() && window.Native.ready) Native.ready();
+    } catch (e) {}
+    syncBanks(true);
+    flushAttempts();
+    setTimeout(flushAttempts, 5000);
+  }
+
+  init();
+})();

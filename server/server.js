@@ -1,0 +1,172 @@
+// QuizBook 服务端：单进程、零运行时依赖（docx 解析自己实现）
+// 用法：node server/server.js  （默认 8730，监听 0.0.0.0）
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { docxToLines } from './lib/docx.js';
+import { parseExam } from './lib/exam.js';
+import { ensureDir, writeBank, listBanks, readBank, appendAttempts, stats } from './lib/store.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(__dirname, '..');
+const WEB = path.join(ROOT, 'web');
+const DATA = process.env.QUIZBOOK_DATA ? path.resolve(process.env.QUIZBOOK_DATA) : path.join(ROOT, 'data');
+const PORT = Number(process.env.QUIZBOOK_PORT || 8730);
+const USER_ID = 'u1';
+const MAX_BODY = 40 * 1024 * 1024;
+
+ensureDir(DATA);
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.webmanifest': 'application/manifest+json',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function send(res, code, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(code, {
+    'Content-Type': type,
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+const json = (res, code, obj) => send(res, code, JSON.stringify(obj));
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { reject(new Error('body too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+async function api(req, res, pathname, query) {
+  if (req.method === 'OPTIONS') return send(res, 204, '');
+
+  if (pathname === '/api/v1/meta') {
+    return json(res, 200, {
+      ok: true,
+      name: 'QuizBook',
+      apiVersion: 1,
+      version: readVersion(),
+      minShell: 1,
+      userId: USER_ID,
+    });
+  }
+
+  if (pathname === '/api/v1/banks' && req.method === 'GET') {
+    return json(res, 200, { ok: true, banks: listBanks(DATA) });
+  }
+
+  const bankMatch = pathname.match(/^\/api\/v1\/banks\/([A-Za-z0-9_-]+)$/);
+  if (bankMatch && req.method === 'GET') {
+    const bank = readBank(DATA, bankMatch[1]);
+    if (!bank) return json(res, 404, { ok: false, error: 'not found' });
+    return json(res, 200, { ok: true, bank });
+  }
+
+  if (pathname === '/api/v1/import/docx' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    if (!body || !body.data) return json(res, 400, { ok: false, error: 'missing data' });
+    try {
+      const buf = Buffer.from(String(body.data).replace(/^data:.*?;base64,/, ''), 'base64');
+      if (buf.length < 1000) return json(res, 400, { ok: false, error: 'file too small' });
+      const lines = docxToLines(buf);
+      const bank = parseExam(lines, { title: body.name || '导入题库', sourceName: body.name || '' });
+      bank.id = 'bank_' + (body.bankId || shortHash(bank.title));
+      return json(res, 200, { ok: true, bank, lines: lines.length });
+    } catch (e) {
+      return json(res, 500, { ok: false, error: String(e.message || e) });
+    }
+  }
+
+  if (pathname === '/api/v1/banks' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    if (!body || !body.bank || !Array.isArray(body.bank.questions)) {
+      return json(res, 400, { ok: false, error: 'bank.questions missing' });
+    }
+    if (!body.bank.id) body.bank.id = 'bank_' + shortHash(body.bank.title || 'bank');
+    if (body.bank.questions.length > 8000) return json(res, 400, { ok: false, error: '题目超过 8000' });
+    const meta = writeBank(DATA, body.bank);
+    return json(res, 200, { ok: true, meta });
+  }
+
+  if (pathname === '/api/v1/attempts' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+    const list = (body && body.attempts) || [];
+    appendAttempts(DATA, (body && body.userId) || USER_ID, list);
+    return json(res, 200, { ok: true, accepted: list.length });
+  }
+
+  if (pathname === '/api/v1/stats' && req.method === 'GET') {
+    return json(res, 200, { ok: true, stats: stats(DATA, query.get('userId') || USER_ID) });
+  }
+
+  return json(res, 404, { ok: false, error: 'no route', path: pathname });
+}
+
+function shortHash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+function readVersion() {
+  try { return fs.readFileSync(path.join(ROOT, 'android', 'version.txt'), 'utf8').trim(); } catch (e) { return '0.0.0'; }
+}
+
+function serveStatic(req, res, pathname) {
+  let p = pathname === '/' ? '/index.html' : pathname;
+  p = decodeURIComponent(p);
+  if (p.includes('..')) return send(res, 400, 'bad path', 'text/plain');
+  const file = path.join(WEB, p);
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    return send(res, 404, 'not found', 'text/plain');
+  }
+  res.writeHead(200, {
+    'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+    'Cache-Control': 'no-cache',
+  });
+  fs.createReadStream(file).pipe(res);
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = url.pathname;
+  try {
+    if (pathname.startsWith('/api/')) return await api(req, res, pathname, url.searchParams);
+    return serveStatic(req, res, pathname);
+  } catch (e) {
+    console.error('[api]', e);
+    json(res, 500, { ok: false, error: String(e.message || e) });
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  const ips = Object.values(os.networkInterfaces()).flat()
+    .filter((n) => n && n.family === 'IPv4' && !n.internal)
+    .map((n) => n.address);
+  console.log(`QuizBook server: http://localhost:${PORT}`);
+  ips.forEach((ip) => console.log(`  局域网: http://${ip}:${PORT}`));
+  console.log(`  data: ${DATA}`);
+});

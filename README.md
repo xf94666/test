@@ -1,0 +1,93 @@
+# QuizBook · 安卓刷题 + 自己的题库服务器
+
+自用刷题系统：**只做安卓端**。手机里做题、导入 Word 试卷、看错题与统计；题库和答题记录放在自己的一台服务器上，不依赖域名和 HTTPS。
+
+工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.0.1`。
+
+## 现在已经能做什么
+
+- 题库：服务端保存题库，客户端首次同步后缓存在本机；断网也能做题（答题记录联网后补传）。
+- 刷题：单选点一下即判分；多选选完提交；判断题点“正确/错误”；填空题输入后提交；大题答案默认隐藏，点“查看参考答案”才展开，再按 0.5 分步自评。
+- 分类：每道题带 `topic`（卷/章节/题型）和 `tags`，错题按题库归集；连续答对 2 次自动移出错题本。
+- 导入：`.docx` 试卷上传到服务器解析，先在手机上预览题量、题型、警告，再确认入库。
+- 统计：今日题数/正确率、题库进度、累计正确率、练习天数；答题记录按月写入服务器。
+
+当前未做：Excel/PDF/Markdown 导入、拍照识题、题库在线编辑、多用户登录（数据结构已按 `userId` 预留，固定 `u1`）、应用内自动更新。
+
+## 跑起来
+
+```powershell
+cd D:\Code\Project\vibe\test
+node server\server.js
+# 浏览器打开 http://127.0.0.1:8730
+```
+
+数据写在 `data\`，可用环境变量 `QUIZBOOK_DATA` 改到别处。端口默认 `8730`。
+
+## 平板 / 手机测试
+
+USB 连上后，把手机的 8730 反向映射到电脑，App 默认服务器地址就是 `http://127.0.0.1:8730`：
+
+```powershell
+adb reverse tcp:8730 tcp:8730
+adb install -r android\dist\quizbook.apk
+adb shell am start -n com.quizbook.local/.MainActivity
+```
+
+重新打包：
+
+```powershell
+android\build.ps1 -Install -Serial 6b12428
+```
+
+换服务器地址：App 里「我的 → 改服务器地址」，填 `http://电脑局域网IP:8730`。
+
+## 导入一份试卷
+
+App 内：「我的 → 选择 Word 文件 → 确认入库」。解析规则按试卷常见结构：
+
+- 卷：`第X卷` / `A 卷`；大题：`一、单项选择题`、`二、填空题`、`三、判断题`、`四、简答题`…
+- 答案区：`A 卷参考答案与评分要点`，按大题序号归并；选择题读答案行后的连续字母，判断题读“正确/错误/√/×”，填空与大题读 `【1】`、`【第 1 题】`、`【（1）】` 块。
+
+先干跑看解析结果：
+
+```powershell
+node tools\import.js "D:\School\3-1\复习资料\数据库系统概论期末模拟试卷（A、B、C 卷）与参考答案.docx"
+```
+
+实测该文件：110 题（单选 30 / 填空 26 / 判断 15 / 大题 39），25 个知识点，1 条重复警告。
+
+## 目录
+
+```
+server/            Node 单进程：静态页 + /api/v1 + docx 切题 + 文件存储
+web/               无框架前端：index.html / css / js（net.js 走 Native.api 或同源 fetch）
+android/           WebView 壳：MainActivity、Manifest、build.ps1、version.txt、dist/quizbook.apk
+tools/import.js    CLI 试解析 docx
+docs/              设计文档与分支规范
+```
+
+## API（`/api/v1`）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/meta` | 名称、apiVersion、版本、userId |
+| GET | `/banks` | 题库列表（不含题目） |
+| GET | `/banks/:id` | 单个题库（含题目） |
+| POST | `/import/docx` | `{name, data(base64)}` → 解析预览，不入库 |
+| POST | `/banks` | `{bank}` → 入库/覆盖，版本 +1 |
+| POST | `/attempts` | `{attempts}` → 追加答题记录 |
+| GET | `/stats?userId=` | 汇总统计 |
+
+题库 schema `qbank/1`；题型 `single|multiple|judge|fill|essay`；大题保留 `answer[0]` 作为参考答案，由 UI 控制隐藏。
+
+## 分支与版本
+
+`main` 只接 release/hotfix 并打 tag；`develop` 集成；功能在 `feature/<模块>-<短描述>`；发布用 `release/x.y.z`。版本号三位（`0.0.1`），默认末位 +1，`versionCode = 主*10000 + 次*100 + 修`。详见 [开发与分支规范](docs/开发与分支规范.md)。
+
+## 已知限制
+
+- 只解析 `.docx`，旧版 `.doc`、扫描版 PDF 不行。
+- 切题依赖标题和答案区格式；格式差异大的资料会进警告列表，需要人工改文档或后续加编辑器。
+- 单用户固定 `u1`，没有登录和鉴权；不要把端口直接暴露到公网，远程用 Tailscale/WireGuard。
+- 平板是 HyperOS/MIUI 时，`adb install` 可能被“USB 安装/身份验证”拦住，需要在平板上手动确认一次。

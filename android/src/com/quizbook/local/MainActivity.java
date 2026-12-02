@@ -1,0 +1,362 @@
+package com.quizbook.local;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.HashMap;
+import java.util.Map;
+
+public class MainActivity extends Activity {
+
+    private static final String TAG = "QuizBook";
+    private static final String HOST = "https://app.local/";
+    private static final String PREFS = "quizbook";
+    private static final String KEY_SERVER = "server";
+    private static final int REQ_FILE = 1001;
+
+    private WebView web;
+    private View mask;
+    private ValueCallback<Uri[]> fileCallback;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 21) {
+            getWindow().setStatusBarColor(Color.parseColor("#F4F6F4"));
+            getWindow().setNavigationBarColor(Color.parseColor("#FFFFFF"));
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+        buildUi();
+        loadApp();
+    }
+
+    private void buildUi() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#F4F6F4"));
+
+        web = new WebView(this);
+        web.setBackgroundColor(Color.parseColor("#F4F6F4"));
+        root.addView(web, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        ProgressBar bar = new ProgressBar(this);
+        box.addView(bar);
+        TextView tv = new TextView(this);
+        tv.setText("刷题本");
+        tv.setTextSize(15);
+        tv.setTextColor(Color.parseColor("#6B7A70"));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(14);
+        box.addView(tv, lp);
+
+        mask = box;
+        root.addView(mask, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setContentView(root);
+
+        ui.postDelayed(new Runnable() {
+            @Override public void run() { hideMask(); }
+        }, 12000);
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private void hideMask() {
+        if (mask != null && mask.getVisibility() == View.VISIBLE) {
+            mask.setVisibility(View.GONE);
+        }
+    }
+
+    @SuppressWarnings("SetJavaScriptEnabled")
+    private void loadApp() {
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(true);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setTextZoom(100);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        if (Build.VERSION.SDK_INT >= 21) {
+            s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            s.setForceDark(WebSettings.FORCE_DARK_OFF);
+        }
+
+        web.addJavascriptInterface(new Bridge(), "Native");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                if (u == null || !"app.local".equals(u.getHost())) return null;
+                String path = u.getPath();
+                if (path == null || path.isEmpty() || "/".equals(path)) path = "/index.html";
+                try {
+                    InputStream in = getAssets().open(path.substring(1));
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Cache-Control", "no-store");
+                    String mime = mimeOf(path);
+                    return new WebResourceResponse(mime, isText(mime) ? "utf-8" : null, 200, "OK", headers, in);
+                } catch (Exception e) {
+                    Log.w(TAG, "asset miss " + path);
+                    return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found",
+                            new HashMap<String, String>(), new ByteArrayInputStream("not found".getBytes()));
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                hideMask();
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                Log.e(TAG, "render process gone");
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        Toast.makeText(MainActivity.this, "界面进程重启", Toast.LENGTH_SHORT).show();
+                        recreate();
+                    }
+                });
+                return true;
+            }
+        });
+
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (fileCallback != null) {
+                    fileCallback.onReceiveValue(null);
+                }
+                fileCallback = callback;
+                try {
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "application/msword",
+                            "text/plain"
+                    });
+                    startActivityForResult(Intent.createChooser(i, "选择题库文件"), REQ_FILE);
+                    return true;
+                } catch (Exception e) {
+                    fileCallback = null;
+                    Toast.makeText(MainActivity.this, "没有可用的文件选择器", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+            }
+        });
+
+        web.loadUrl(HOST + "index.html");
+    }
+
+    private String mimeOf(String path) {
+        String p = path.toLowerCase();
+        if (p.endsWith(".html")) return "text/html";
+        if (p.endsWith(".js")) return "application/javascript";
+        if (p.endsWith(".css")) return "text/css";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".webmanifest")) return "application/manifest+json";
+        return "application/octet-stream";
+    }
+
+    private boolean isText(String mime) {
+        return mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_FILE) {
+            Uri[] result = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                result = new Uri[]{data.getData()};
+            }
+            if (fileCallback != null) {
+                fileCallback.onReceiveValue(result);
+                fileCallback = null;
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (web != null && web.canGoBack()) {
+            web.goBack();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (web != null) {
+            web.removeJavascriptInterface("Native");
+            web.destroy();
+            web = null;
+        }
+        super.onDestroy();
+    }
+
+    // ── 与网页的桥 ──────────────────────────────────────────
+    private class Bridge {
+
+        @JavascriptInterface
+        public String server() {
+            return prefs().getString(KEY_SERVER, defaultServer());
+        }
+
+        @JavascriptInterface
+        public void setServer(String url) {
+            String v = url == null ? "" : url.trim();
+            while (v.endsWith("/")) v = v.substring(0, v.length() - 1);
+            prefs().edit().putString(KEY_SERVER, v).apply();
+        }
+
+        @JavascriptInterface
+        public void ready() {
+            ui.post(new Runnable() {
+                @Override public void run() { hideMask(); }
+            });
+        }
+
+        @JavascriptInterface
+        public String version() {
+            try {
+                return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public String api(String path, String method, String body) {
+            String base = server();
+            if (base == null || base.isEmpty()) {
+                return err("服务器地址为空，请在「我的」里设置");
+            }
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(base + path);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestMethod("POST".equalsIgnoreCase(method) ? "POST" : "GET");
+                if ("POST".equalsIgnoreCase(method)) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    byte[] out = (body == null ? "{}" : body).getBytes("UTF-8");
+                    conn.setFixedLengthStreamingMode(out.length);
+                    OutputStream os = conn.getOutputStream();
+                    os.write(out);
+                    os.close();
+                }
+                int code = conn.getResponseCode();
+                InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                String text = readAll(is);
+                if (code < 200 || code >= 300) {
+                    String msg = text == null ? "" : text;
+                    if (msg.length() > 300) msg = msg.substring(0, 300);
+                    return err("HTTP " + code + " " + msg);
+                }
+                return text == null ? "{}" : text;
+            } catch (Exception e) {
+                return err(e.getClass().getSimpleName() + ": " + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+    }
+
+    private String err(String msg) {
+        try {
+            return "{\"__error\":" + JSONObject.quote(msg == null ? "unknown" : msg) + "}";
+        } catch (Exception e) {
+            return "{\"__error\":\"unknown\"}";
+        }
+    }
+
+    private String readAll(InputStream is) {
+        if (is == null) return "";
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) >= 0) bos.write(buf, 0, n);
+            is.close();
+            return new String(bos.toByteArray(), "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private String defaultServer() {
+        try {
+            InputStream in = getAssets().open("server.txt");
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = in.read(buf)) >= 0) bos.write(buf, 0, n);
+            in.close();
+            String s = new String(bos.toByteArray(), "UTF-8").trim();
+            return s.isEmpty() ? "http://127.0.0.1:8730" : s;
+        } catch (Exception e) {
+            return "http://127.0.0.1:8730";
+        }
+    }
+}
