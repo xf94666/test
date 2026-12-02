@@ -21,6 +21,7 @@
   let fileCategory = '';
   let fileTrashMode = false;
   let replaceFileId = null;
+  let uploadModeResolve = null;  // 图片上传前“压缩 / 原图”选择
   let viewer = null;        // 内置查看器状态
 
   // ── 基础工具 ─────────────────────────────────────────────
@@ -878,6 +879,23 @@
     };
   }
 
+  function isImageUpload(file) {
+    return !!(file && file.type && /^image\//.test(file.type));
+  }
+
+  function askUploadMode(files) {
+    const images = files.filter(isImageUpload);
+    return new Promise((resolve) => {
+      uploadModeResolve = resolve;
+      openModal('<h3>上传设置</h3>' +
+        '<div class="sub">共 ' + files.length + ' 个文件，其中 ' + images.length + ' 张图片。默认压缩后上传。</div>' +
+        '<label class="upload-raw"><input type="checkbox" id="rawUpload">' +
+        '<span><b>上传原图</b><br><i>不压缩、不缩尺寸，保留完整细节；图片较大时会占用更多流量和服务器空间。</i></span></label>' +
+        '<div class="actions"><button class="btn" data-act="upload-mode-cancel">取消</button>' +
+        '<button class="btn primary" data-act="upload-mode-ok">开始上传</button></div>');
+    });
+  }
+
   // 上传前压缩图片：只处理照片/截图，PDF 与 docx 本身已是压缩容器，不动
   async function compressImageForUpload(file) {
     const info = { file, before: file ? file.size : 0, after: file ? file.size : 0, changed: false };
@@ -922,17 +940,19 @@
     }
   }
 
-  async function uploadFile(file, replaceId, presetCategory, deferSync) {
+  async function uploadFile(file, replaceId, presetCategory, deferSync, rawUpload) {
     if (!file) return false;
     let f = file;
-    let savedMsg = '';
-    try {
-      const c = await compressImageForUpload(file);
-      if (c.changed) {
-        f = c.file;
-        savedMsg = ' · 已压缩 ' + fmtSize(c.before) + ' → ' + fmtSize(c.after);
-      }
-    } catch (e) {}
+    let savedMsg = rawUpload ? ' · 原图上传' : '';
+    if (!rawUpload) {
+      try {
+        const c = await compressImageForUpload(file);
+        if (c.changed) {
+          f = c.file;
+          savedMsg = ' · 已压缩 ' + fmtSize(c.before) + ' → ' + fmtSize(c.after);
+        }
+      } catch (e) {}
+    }
     if (f.size > 25 * 1024 * 1024) { toast(f.name + ' 超过 25MB'); return false; }
     let cat = presetCategory || '待分类';
     if (!replaceId && !presetCategory) {
@@ -943,7 +963,7 @@
     toast('正在上传…');
     try {
       const data = await fileToBase64(f);
-      const body = { name: f.name, data, category: cat, userId: 'u1', visibility: 'public' };
+      const body = { name: f.name, data, category: cat, userId: 'u1', visibility: 'public', rawUpload: !!rawUpload };
       if (replaceId) {
         body.id = replaceId;
         const old = db.filesCache.find((f) => f.id === replaceId);
@@ -1026,6 +1046,8 @@
       pageCount: 1,
       tool: '',
       annotating: false,
+      penColor: '#c0483c',
+      highColor: '#f0b429',
       showMarks: true,
       marks: { pages: JSON.parse(JSON.stringify(saved.pages || {})), note: saved.note || '' },
       drawing: null,
@@ -1047,7 +1069,7 @@
     const drawable = editable && (viewer.type === 'pdf' || viewer.type === 'image');
     let side = '';
     if (editable) {
-      side += '<button class="vside" data-act="viewer-panel" title="打开批注侧栏"><span class="vside-ico">✎</span><span>批注</span></button>';
+      side += '<button class="vside" id="annotBtn" data-act="viewer-panel" title="批注：点开画笔，再点收起，第三次退出"><span class="vside-ico">✎</span><span>批注</span></button>';
       if (drawable) {
         side += '<button class="vside" data-act="viewer-eye" id="eyeBtn"><span class="vside-ico">◉</span><span id="eyeLabel">标注</span></button>';
         side += '<button class="vside" data-act="viewer-undo"><span class="vside-ico">↶</span><span>撤销</span></button>';
@@ -1070,8 +1092,12 @@
           '<div class="annot-list" id="annotList"></div>'
         : '<div class="annot-tip">长按正文选中文字，可复制，或加入下方旁注。正文是只读排版。</div>';
       panel = '<aside class="annot-panel hidden" id="annotPanel">' +
-        '<div class="annot-head"><b>批注</b><button class="icon-btn" data-act="viewer-panel">✕</button></div>' +
+        '<div class="annot-head"><b>批注</b><button class="icon-btn" data-act="viewer-panel-close" title="收起面板，仍保持批注">✕</button></div>' +
         (drawable ? '<div class="annot-status"><span id="annotCount">0</span> 处笔迹 · 自动存在本机</div>' : '<div class="annot-status">旁注自动存在本机</div>') +
+        (drawable ? '<div class="annot-colors"><span>颜色</span>' +
+          ['#c0483c', '#2f6fd0', '#2f7d4f', '#1d2a24', '#f0b429'].map((c) =>
+            '<button class="vcolor" data-act="vcolor" data-color="' + c + '" style="--c:' + c + '" title="选择颜色 ' + c + '"></button>'
+          ).join('') + '</div>' : '') +
         tools +
         '<div class="annot-note-label">' + (viewer.type === 'docx' ? '整份 Word 的旁注' : '整份文件的文字批注') + '</div>' +
         '<textarea id="vmNote" class="text" rows="3" placeholder="' + (viewer.type === 'docx' ? '写点说明或摘录…' : '写点文字批注…') + '">' + esc(viewer.marks.note || '') + '</textarea>' +
@@ -1122,6 +1148,16 @@
     if (cnt) cnt.textContent = String(total);
     $('viewer').classList.toggle('marks-hidden', !viewer.showMarks);
     $('viewer').classList.toggle('annotating', !!viewer.annotating && !viewer.marked);
+    const side = $('annotBtn');
+    if (side) {
+      side.classList.toggle('on', !!viewer.annotating && !viewer.marked);
+      const lbl = side.querySelector('span:last-child');
+      if (lbl) lbl.textContent = viewer.annotating && !viewer.marked ? '批注中' : '批注';
+    }
+    const color = viewer.tool === 'high' ? viewer.highColor : viewer.penColor;
+    Array.prototype.forEach.call(document.querySelectorAll('#viewer .vcolor'), (b) => {
+      b.classList.toggle('on', b.getAttribute('data-color') === color);
+    });
     Array.prototype.forEach.call(document.querySelectorAll('#viewer .vtool[data-tool]'), (b) => {
       b.classList.toggle('on', b.getAttribute('data-tool') === viewer.tool);
     });
@@ -1145,10 +1181,51 @@
     if (!viewer) return;
     const panel = $('annotPanel');
     if (!panel) return;
-    const open = typeof force === 'boolean' ? force : panel.classList.contains('hidden');
-    panel.classList.toggle('hidden', !open);
-    if (!open && viewer.annotating) { viewer.tool = ''; viewer.annotating = false; }
+    const open = !panel.classList.contains('hidden');
+    if (typeof force === 'boolean') {
+      panel.classList.toggle('hidden', !force);
+      if (force && !viewer.marked) {
+        viewer.annotating = true;
+        viewer.tool = viewer.tool || 'pen';
+        viewer.showMarks = true;
+      }
+    } else if (!open) {
+      // 高亮但面板已收起：再点一次就是退出批注
+      if (viewer.annotating && !viewer.marked) { exitAnnotation(); return; }
+      // 当前没有展开：第一次打开并直接进入画笔
+      if (viewer.marked) return;
+      panel.classList.remove('hidden');
+      viewer.annotating = true;
+      viewer.tool = viewer.tool || 'pen';
+      viewer.showMarks = true;
+      toast(viewer.tool === 'pen' ? '批注已开启：画笔' : '继续批注：' + (viewer.tool === 'high' ? '高亮' : viewer.tool === 'text' ? '文字' : '橡皮'));
+    } else if (viewer.annotating) {
+      // 展开且正在批注：先收起面板，保持高亮和画笔，仍然可以继续写
+      panel.classList.add('hidden');
+      toast('批注面板已收起，仍可继续写；再点「批注中」退出');
+    } else {
+      panel.classList.add('hidden');
+    }
     refreshAnnotUI();
+  }
+
+  function collapseViewerPanel() {
+    if (!viewer) return;
+    const panel = $('annotPanel');
+    if (panel) panel.classList.add('hidden');
+    // 关闭面板不等于退出批注：按钮继续高亮，当前笔迹继续生效
+    refreshAnnotUI();
+  }
+
+  function exitAnnotation() {
+    if (!viewer) return;
+    viewer.drawing = null;
+    viewer.annotating = false;
+    viewer.tool = '';
+    const panel = $('annotPanel');
+    if (panel) panel.classList.add('hidden');
+    refreshAnnotUI();
+    toast('已退出批注');
   }
 
   function toggleViewerMarks() {
@@ -1157,6 +1234,14 @@
     if (!viewer.showMarks) { viewer.annotating = false; viewer.tool = ''; }
     refreshAnnotUI();
     toast(viewer.showMarks ? '已显示批注' : '已隐藏批注，原件内容不受影响');
+  }
+
+  function setViewerColor(color) {
+    if (!viewer || viewer.marked || !color) return;
+    if (viewer.tool === 'high') viewer.highColor = color;
+    else viewer.penColor = color;
+    if (viewer.tool === 'text') viewer.penColor = color;
+    refreshAnnotUI();
   }
 
   function setViewerTool(tool) {
@@ -1337,10 +1422,11 @@
       viewer.page = page;
       viewer.lastEditPage = page;
       const p = eventPoint(e, mark);
+      const color = viewer.tool === 'high' ? viewer.highColor : viewer.penColor;
       if (viewer.tool === 'text') {
         const t = (prompt('写点什么？') || '').trim();
         if (!t) return;
-        marksForPage(page).push({ type: 'text', x: p[0], y: p[1], text: t, size: 0.04, color: '#1d2a24' });
+        marksForPage(page).push({ type: 'text', x: p[0], y: p[1], text: t, size: 0.04, color });
         redrawPageMarks(page); saveViewerMarks();
         e.preventDefault();
         return;
@@ -1351,8 +1437,8 @@
         return;
       }
       const o = viewer.tool === 'high'
-        ? { type: 'high', color: '#f0b429', width: 0.022, points: [p] }
-        : { type: 'pen', color: '#c0483c', width: 0.0035, points: [p] };
+        ? { type: 'high', color, width: 0.022, points: [p] }
+        : { type: 'pen', color, width: 0.0035, points: [p] };
       viewer.drawing = { obj: o, page, canvas: mark };
       marksForPage(page).push(o);
       try { mark.setPointerCapture(e.pointerId); } catch (err) {}
@@ -1374,9 +1460,10 @@
       if (!viewer) return;
       viewer.drawing = null;
       saveViewerMarks();
+      refreshAnnotUI();
       e.preventDefault();
     };
-    mark.onpointercancel = function () { if (viewer) { viewer.drawing = null; saveViewerMarks(); } };
+    mark.onpointercancel = function () { if (viewer) { viewer.drawing = null; saveViewerMarks(); refreshAnnotUI(); } };
   }
 
   function eventPoint(e, canvas) {
@@ -1720,6 +1807,11 @@
     modal.classList.remove('hidden');
   }
   function closeModal() {
+    if (uploadModeResolve) {
+      const cb = uploadModeResolve;
+      uploadModeResolve = null;
+      cb({ ok: false, raw: false });
+    }
     modal.classList.add('hidden');
     modalBody.innerHTML = '';
   }
@@ -2031,14 +2123,16 @@
     }
     if (act === 'viewer-close') { closeViewer(); return; }
     if (act === 'viewer-panel') { toggleViewerPanel(); return; }
+    if (act === 'viewer-panel-close') { collapseViewerPanel(); return; }
+    if (act === 'vcolor') { setViewerColor(b.getAttribute('data-color')); return; }
     if (act === 'viewer-eye') { toggleViewerMarks(); return; }
     if (act === 'vtool') { vtool(b.getAttribute('data-tool')); return; }
     if (act === 'viewer-undo') { undoViewerMarks(); return; }
     if (act === 'viewer-clear') { clearViewerPage(); return; }
     if (act === 'viewer-clear-all') { clearViewerAll(); return; }
     if (act === 'viewer-done') {
-      if (viewer) { viewer.annotating = false; viewer.tool = ''; }
-      refreshAnnotUI();
+      saveViewerMarks();
+      exitAnnotation();
       return;
     }
     if (act === 'viewer-more') {
@@ -2143,6 +2237,22 @@
       return;
     }
 
+    if (act === 'upload-mode-ok') {
+      const cb = uploadModeResolve;
+      uploadModeResolve = null;
+      const raw = !!($('rawUpload') && $('rawUpload').checked);
+      closeModal();
+      if (cb) cb({ ok: true, raw });
+      return;
+    }
+    if (act === 'upload-mode-cancel') {
+      const cb = uploadModeResolve;
+      uploadModeResolve = null;
+      closeModal();
+      if (cb) cb({ ok: false, raw: false });
+      return;
+    }
+
     const s = db.session;
     if (!s) return;
     const bank = db.banks[s.bankId];
@@ -2230,7 +2340,15 @@
       startSession(bankId, 'wrong');
       return;
     }
-    if (act === 'close-modal') { closeModal(); return; }
+    if (act === 'close-modal') {
+      if (uploadModeResolve) {
+        const cb = uploadModeResolve;
+        uploadModeResolve = null;
+        cb({ ok: false, raw: false });
+      }
+      closeModal();
+      return;
+    }
     if (act === 'edit-server') { openServerModal(); return; }
     if (act === 'save-server') {
       const val = ($('serverInput') || {}).value || '';
@@ -2293,7 +2411,13 @@
     this.value = '';
     replaceFileId = null;
     if (!files.length) return;
-    if (target) { uploadFile(files[0], target); return; }
+    let raw = false;
+    if (files.some(isImageUpload)) {
+      const opt = await askUploadMode(files);
+      if (!opt.ok) return;
+      raw = !!opt.raw;
+    }
+    if (target) { uploadFile(files[0], target, undefined, false, raw && isImageUpload(files[0])); return; }
     let cat = null;
     if (files.length > 1) {
       const input = prompt('这批 ' + files.length + ' 个文件放到哪个分类？（期末试卷 / 模拟卷 / 复习资料 / 自定义）', '待分类');
@@ -2304,7 +2428,7 @@
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       if (files.length > 1) toast('正在上传 ' + (i + 1) + ' / ' + files.length + '：' + f.name);
-      const ok = await uploadFile(f, undefined, cat, files.length > 1);
+      const ok = await uploadFile(f, undefined, cat, files.length > 1, raw && isImageUpload(f));
       if (ok) done++;
     }
     if (files.length > 1) {

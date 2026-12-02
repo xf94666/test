@@ -139,6 +139,7 @@ export function saveUpload(dataDir, body = {}) {
     note: String(body.note != null ? body.note : (old && old.note) || '').slice(0, 500),
     ownerId: (old && old.ownerId) || String(body.userId || 'u1'),
     visibility: String(body.visibility || (old && old.visibility) || 'public') === 'private' ? 'private' : 'public',
+    rawUpload: !!body.rawUpload,
     version: old ? Number(old.version || 1) + 1 : 1,
     createdAt: (old && old.createdAt) || now,
     updatedAt: now,

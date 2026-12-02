@@ -281,6 +281,14 @@ textarea.text:focus { border-color: var(--green); }
 }
 .modal-body h3 { margin: 0 0 4px; font-size: 17px; }
 .modal-body .sub { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+.upload-raw {
+  display: flex; align-items: flex-start; gap: 10px;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: #f8faf8; padding: 12px; margin-top: 4px;
+}
+.upload-raw input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--green); flex: none; }
+.upload-raw span { font-size: 13px; line-height: 1.45; color: var(--ink); }
+.upload-raw i { display: block; margin-top: 3px; color: var(--muted); font-style: normal; font-size: 11px; }
 
 .toast {
   position: fixed; left: 50%; bottom: calc(var(--tab-h) + 22px + env(safe-area-inset-bottom));
@@ -449,6 +457,20 @@ textarea.text:focus { border-color: var(--green); }
   align-items: center; justify-content: center; gap: 2px; font-size: 10px;
 }
 .vside-ico { font-size: 19px; line-height: 1; }
+.vside.on {
+  background: var(--green); border-color: var(--green); color: #fff;
+  box-shadow: 0 4px 14px rgba(35, 90, 60, .28);
+}
+.annot-colors {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 10px; font-size: 11px; color: var(--muted);
+}
+.vcolor {
+  width: 24px; height: 24px; padding: 0; border-radius: 50%;
+  border: 2px solid #fff; background: var(--c);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.vcolor.on { box-shadow: 0 0 0 2px var(--green); transform: scale(1.08); }
 .annot-panel {
   position: absolute; right: 66px; top: 6px; bottom: 6px; width: 238px;
   max-width: calc(100vw - 90px); z-index: 77; overflow-y: auto;
