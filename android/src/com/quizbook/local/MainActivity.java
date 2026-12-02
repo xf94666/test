@@ -32,6 +32,8 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -190,6 +192,8 @@ public class MainActivity extends Activity {
                     i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                             "application/msword",
+                            "application/pdf",
+                            "image/*",
                             "text/plain"
                     });
                     startActivityForResult(Intent.createChooser(i, "选择题库文件"), REQ_FILE);
@@ -310,6 +314,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openDoc(String url, String name) {
+            downloadAndOpen(url, name);
+        }
+
+        @JavascriptInterface
         public String api(String path, String method, String body) {
             String base = server();
             if (base == null || base.isEmpty()) {
@@ -346,6 +355,80 @@ public class MainActivity extends Activity {
                 if (conn != null) conn.disconnect();
             }
         }
+    }
+
+    private void downloadAndOpen(final String url, final String rawName) {
+        final String name = safeName(rawName);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    File base = getExternalFilesDir(null);
+                    if (base == null) base = getFilesDir();
+                    File dir = new File(base, "docs");
+                    if (!dir.exists()) dir.mkdirs();
+                    File out = new File(dir, name);
+                    HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(30000);
+                    conn.setRequestProperty("User-Agent", "quizbook");
+                    conn.setInstanceFollowRedirects(true);
+                    int code = conn.getResponseCode();
+                    if (code != 200) throw new RuntimeException("HTTP " + code);
+                    InputStream in = conn.getInputStream();
+                    FileOutputStream fos = new FileOutputStream(out);
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    fos.close();
+                    in.close();
+                    conn.disconnect();
+                    if (out.length() < 1) throw new RuntimeException("空文件");
+                    final Uri uri = DocProvider.uriFor(out);
+                    final String mime = mimeForName(name);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            Intent i = new Intent(Intent.ACTION_VIEW);
+                            i.setDataAndType(uri, mime);
+                            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                            try {
+                                startActivity(Intent.createChooser(i, "用其他应用打开"));
+                            } catch (Exception e) {
+                                Toast.makeText(MainActivity.this, "没有能打开这种文件的应用", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this, "下载失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private String safeName(String name) {
+        String n = name == null ? "file" : name.trim();
+        if (n.isEmpty()) n = "file";
+        n = n.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
+        if (n.length() > 100) n = n.substring(0, 100);
+        return n;
+    }
+
+    private String mimeForName(String name) {
+        String n = name.toLowerCase();
+        if (n.endsWith(".pdf")) return "application/pdf";
+        if (n.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        if (n.endsWith(".doc")) return "application/msword";
+        if (n.endsWith(".png")) return "image/png";
+        if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
+        if (n.endsWith(".webp")) return "image/webp";
+        if (n.endsWith(".txt")) return "text/plain";
+        if (n.endsWith(".md")) return "text/markdown";
+        if (n.endsWith(".pptx")) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+        if (n.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        return "*/*";
     }
 
     private String err(String msg) {
