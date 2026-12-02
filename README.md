@@ -2,17 +2,19 @@
 
 自用刷题系统：**只做安卓端**。手机里做题、导入 Word 试卷、看错题与统计；题库和答题记录放在自己的一台服务器上，不依赖域名和 HTTPS。
 
-工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.0.1`。
+工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.0.2`。
 
 ## 现在已经能做什么
 
 - 题库：服务端保存题库，客户端首次同步后缓存在本机；断网也能做题（答题记录联网后补传）。
 - 刷题：单选点一下即判分；多选选完提交；判断题点“正确/错误”；填空题输入后提交；大题答案默认隐藏，点“查看参考答案”才展开，再按 0.5 分步自评。
+- 浏览整卷：点题库上的「浏览整卷」连续看完整张卷子；可给每道题打星标、加知识点标签、按需展开参考答案；顶部可切换「只看标记」。
 - 分类：每道题带 `topic`（卷/章节/题型）和 `tags`，错题按题库归集；连续答对 2 次自动移出错题本。
 - 导入：`.docx` 试卷上传到服务器解析，先在手机上预览题量、题型、警告，再确认入库。
+- 更新：App 内「我的 → 检查更新」查 GitHub Releases 最新 tag，发现新版本就在 App 内下载 APK 并拉起系统安装器；启动时也会静默检查一次。
 - 统计：今日题数/正确率、题库进度、累计正确率、练习天数；答题记录按月写入服务器。
 
-当前未做：Excel/PDF/Markdown 导入、拍照识题、题库在线编辑、多用户登录（数据结构已按 `userId` 预留，固定 `u1`）、应用内自动更新。
+当前未做：Excel/PDF/Markdown 导入、拍照识题、题库在线编辑、多用户登录（数据结构已按 `userId` 预留，固定 `u1`）。
 
 ## 跑起来
 
@@ -84,6 +86,23 @@ docs/              设计文档与分支规范
 ## 分支与版本
 
 `main` 只接 release/hotfix 并打 tag；`develop` 集成；功能在 `feature/<模块>-<短描述>`；发布用 `release/x.y.z`。版本号三位（`0.0.1`），默认末位 +1，`versionCode = 主*10000 + 次*100 + 修`。详见 [开发与分支规范](docs/开发与分支规范.md)。
+
+发布走 GitHub，不在本地直接 merge：
+
+1. `feature/*` 推送到 GitHub，开 PR 合进 `develop`。
+2. 从 `develop` 切 `release/0.0.x`，改 `android/version.txt` 并构建 `android\dist\quizbook.apk`。
+3. 推 `release/0.0.x`，开 PR 合进 `main`；合并后在 `main` 的合并提交上打 `v0.0.x` tag。
+4. 用这个 tag 建 GitHub Release，上传 `quizbook-0.0.x.apk` 作为 asset。App 的「检查更新」读的就是 `releases/latest`。
+5. 再开一个 `main → develop` 的 PR，把发布提交回合到开发分支。
+
+```powershell
+git push -u origin main develop
+git push -u origin feature/xxx
+# 在 GitHub 上开 PR 并合并；合并后：
+git fetch origin
+git tag v0.0.2 origin/main
+git push origin v0.0.2
+```
 
 ## 已知限制
 
