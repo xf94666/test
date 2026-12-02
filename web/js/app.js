@@ -20,6 +20,7 @@
   let fileQuery = '';
   let fileCategory = '';
   let replaceFileId = null;
+  let viewer = null;        // 内置查看器状态
 
   // ── 基础工具 ─────────────────────────────────────────────
   function esc(s) {
@@ -53,6 +54,7 @@
     if (!d.wrong || typeof d.wrong !== 'object') d.wrong = {};
     if (!d.notes || typeof d.notes !== 'object') d.notes = {};
     if (!d.fileEdits || typeof d.fileEdits !== 'object') d.fileEdits = {};
+    if (!d.fileMarks || typeof d.fileMarks !== 'object') d.fileMarks = {};
     if (!Array.isArray(d.filesCache)) d.filesCache = [];
     if (!d.settings || typeof d.settings !== 'object') d.settings = {};
     if (typeof d.settings.goal !== 'number') d.settings.goal = 20;
@@ -697,7 +699,7 @@
     db.filesCache.forEach((f) => { if (f.category && set.indexOf(f.category) < 0) set.push(f.category); });
     return set;
   }
-  function fileUrl(f) { return QB.fileUrl('/api/v1/files/' + f.id + '/raw'); }
+  function fileUrl(f) { return QB.fileUrl('/api/v1/files/' + f.id + (f._marked ? '/marked' : '/raw')); }
 
   async function syncFiles(quiet) {
     try {
@@ -745,7 +747,8 @@
         '<div class="file-code">' + esc(f.code || '') + '</div>' +
         '<div class="grow"><div class="file-name">' + esc(f.name) + '</div>' +
         '<div class="file-meta">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · ' + esc(f.category || '未分类') +
-        ' · ' + fmtDate(f.updatedAt) + (f._pending ? ' · <b class="pending">未上传修改</b>' : '') + '</div></div>' +
+        ' · ' + fmtDate(f.updatedAt) + (f.marked ? ' · <b class="pending">有批注版</b>' : '') +
+        (f._pending ? ' · <b class="pending">未上传修改</b>' : '') + '</div></div>' +
         '<span class="file-ext">' + extLabel(f) + '</span></div>';
     });
     html += '</div><div class="hint" style="text-align:center;margin-top:14px">点文件查看详情；长按/右键可打开原文件</div>';
@@ -767,7 +770,9 @@
       preview +
       (f.note ? '<div class="browse-answer" style="margin-top:10px"><div class="label">备注</div><div class="body">' + esc(f.note) + '</div></div>' : '') +
       '<div class="actions" style="margin-top:12px">' +
-      '<button class="btn primary" data-act="open-file" data-id="' + f.id + '">打开文件</button>' +
+      '<button class="btn primary" data-act="view-file" data-id="' + f.id + '">查看 / 批注</button>' +
+      (f.marked ? '<button class="btn" data-act="open-marked" data-id="' + f.id + '">查看批注版</button>' : '') +
+      '<button class="btn ghost" data-act="open-file" data-id="' + f.id + '">外部打开</button>' +
       '<button class="btn ghost" data-act="replace-file" data-id="' + f.id + '">替换文件</button>' +
       '<button class="btn ghost danger" data-act="delete-file" data-id="' + f.id + '">删除</button></div>' +
       '<div class="edit-box"><div class="label">本地编辑（先存在本机，点上传才写回服务器）</div>' +
@@ -817,6 +822,476 @@
       syncFiles(true);
     } catch (e) {
       toast('上传失败：' + e.message);
+    }
+  }
+
+  // ── 内置查看器（PDF / 图片标注，Word 只读+旁注）──────────────
+  function viewerPageMarks() {
+    if (!viewer) return [];
+    const p = String(viewer.page);
+    if (!viewer.marks.pages[p]) viewer.marks.pages[p] = [];
+    return viewer.marks.pages[p];
+  }
+
+  function openViewer(id, opts) {
+    const f = db.filesCache.find((x) => x.id === id);
+    if (!f) return;
+    const marked = !!(opts && opts.marked && f.marked);
+    const vf = marked ? Object.assign({}, f, {
+      _marked: true,
+      name: f.marked.name || f.name,
+      ext: f.marked.ext || f.ext,
+    }) : f;
+    const ext = (vf.ext || '').toLowerCase();
+    let type = 'other';
+    if (['.pdf'].includes(ext)) type = 'pdf';
+    else if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) type = 'image';
+    else if (['.docx'].includes(ext)) type = 'docx';
+    if (type === 'other') {
+      toast('这种格式先外部打开；内置查看目前支持 PDF / 图片 / docx');
+      openExternalFile(f);
+      return;
+    }
+    const saved = marked ? {} : (db.fileMarks[id] || {});
+    viewer = {
+      fileId: id,
+      file: vf,
+      marked,
+      type,
+      page: 1,
+      pageCount: 1,
+      tool: 'pen',
+      marks: { pages: JSON.parse(JSON.stringify(saved.pages || {})), note: saved.note || '' },
+      drawing: null,
+      pdf: null,
+      loading: false,
+    };
+    buildViewerShell();
+    loadViewer();
+  }
+
+  function buildViewerShell() {
+    const f = viewer.file;
+    const readonly = viewer.marked;
+    let tools = '';
+    if (readonly) {
+      tools = '<span class="viewer-tip">批注版是只读副本，原件未改动</span>';
+    } else if (viewer.type === 'docx') {
+      tools = '<span class="viewer-tip">Word 只读模式：可以写旁注，正文编辑请外部打开后替换文件</span>';
+    } else {
+      tools = '<div class="vtool-row">' +
+        '<button class="vtool on" data-act="vtool" data-tool="pen">画笔</button>' +
+        '<button class="vtool" data-act="vtool" data-tool="high">高亮</button>' +
+        '<button class="vtool" data-act="vtool" data-tool="text">文字</button>' +
+        '<button class="vtool" data-act="vtool" data-tool="erase">橡皮</button>' +
+        '<button class="vtool" data-act="viewer-undo">撤销</button>' +
+        '<button class="vtool" data-act="viewer-clear">清空本页</button>' +
+        '</div>' +
+        (viewer.type === 'pdf'
+          ? '<div class="vpage-row"><button class="vtool" data-act="page-prev">‹</button>' +
+            '<span class="vpage-label" id="pageLabel">1 / 1</span>' +
+            '<button class="vtool" data-act="page-next">›</button></div>'
+          : '');
+    }
+    if (readonly && viewer.type === 'pdf') {
+      tools += '<div class="vpage-row"><button class="vtool" data-act="page-prev">‹</button>' +
+        '<span class="vpage-label" id="pageLabel">1 / 1</span>' +
+        '<button class="vtool" data-act="page-next">›</button></div>';
+    }
+
+    $('viewer').innerHTML =
+      '<div class="viewer-bar"><button class="icon-btn" data-act="viewer-close">✕</button>' +
+      '<div class="grow"><div class="viewer-title">' + esc(f.code || '') + ' · ' + esc(f.name) + '</div>' +
+      '<div class="viewer-sub" id="viewerSub">' + (readonly ? '批注版 · 只读' : (viewer.type === 'docx' ? 'Word 只读' : '批注会先保存在本机')) + '</div></div>' +
+      (readonly ? '' : '<button class="btn primary small" data-act="viewer-upload">' + (viewer.type === 'docx' ? '上传旁注' : '上传批注') + '</button>') + '</div>' +
+      '<div class="viewer-tools">' + tools + '</div>' +
+      '<div class="viewer-stage"><div class="viewer-pages" id="viewerPages"></div></div>' +
+      (readonly ? '' : '<div class="viewer-note"><textarea id="vmNote" class="text" rows="2" placeholder="' +
+        (viewer.type === 'docx' ? '给这份 Word 写旁注…' : '这页/这份文件的文字批注…') + '">' + esc(viewer.marks.note || '') + '</textarea></div>');
+    $('viewer').classList.remove('hidden');
+  }
+
+  async function loadViewer() {
+    const f = viewer.file;
+    const pages = $('viewerPages');
+    try {
+      if (viewer.type === 'image') {
+        await loadImageViewer(f, pages);
+      } else if (viewer.type === 'pdf') {
+        if (!window.pdfjsLib) throw new Error('PDF 组件没加载');
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'js/vendor/pdf.worker.min.js';
+        pages.innerHTML = '<div class="viewer-loading">正在打开 PDF…</div>';
+        const res = await fetch(fileUrl(f));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const buf = await res.arrayBuffer();
+        viewer.pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+        viewer.pageCount = viewer.pdf.numPages;
+        await renderPdfPage(1);
+      } else if (viewer.type === 'docx') {
+        if (!window.mammoth) throw new Error('Word 组件没加载');
+        pages.innerHTML = '<div class="viewer-loading">正在打开 Word…</div>';
+        const res = await fetch(fileUrl(f));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const buf = await res.arrayBuffer();
+        const out = await mammoth.convertToHtml({ arrayBuffer: buf });
+        pages.innerHTML = '<div class="docx-body">' + out.value + '</div>';
+      }
+    } catch (e) {
+      pages.innerHTML = '<div class="viewer-error">打不开这个文件：' + esc(e.message) + '</div>';
+    }
+  }
+
+  async function loadImageViewer(f, pages) {
+    const res = await fetch(fileUrl(f));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = Math.min(img.naturalWidth, 2200);
+          const h = Math.round(img.naturalHeight * w / img.naturalWidth);
+          pages.innerHTML = '<div class="page-wrap" id="pageWrap"><canvas id="baseCanvas"></canvas><canvas id="markCanvas"></canvas></div>';
+          const base = $('baseCanvas');
+          const mark = $('markCanvas');
+          base.width = w; base.height = h;
+          base.style.width = '100%';
+          const ctx = base.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          mark.width = w; mark.height = h;
+          setupMarkCanvas(mark);
+          redrawMarks();
+          URL.revokeObjectURL(objUrl);
+          resolve();
+        } catch (e) { reject(e); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(objUrl); reject(new Error('图片加载失败')); };
+      img.src = objUrl;
+    });
+  }
+
+  async function renderPdfPage(n) {
+    if (!viewer || !viewer.pdf) return;
+    const pages = $('viewerPages');
+    const page = await viewer.pdf.getPage(n);
+    const vp1 = page.getViewport({ scale: 1 });
+    const avail = Math.max(240, pages.clientWidth - 20);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const scale = (avail / vp1.width) * dpr;
+    const vp = page.getViewport({ scale });
+    pages.innerHTML = '<div class="page-wrap" id="pageWrap"><canvas id="baseCanvas"></canvas><canvas id="markCanvas"></canvas></div>';
+    const base = $('baseCanvas');
+    const mark = $('markCanvas');
+    base.width = Math.floor(vp.width);
+    base.height = Math.floor(vp.height);
+    base.style.width = '100%';
+    const ctx = base.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, base.width, base.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    mark.width = base.width;
+    mark.height = base.height;
+    viewer.page = n;
+    viewer.pageCount = viewer.pdf.numPages;
+    const label = $('pageLabel');
+    if (label) label.textContent = n + ' / ' + viewer.pageCount;
+    setupMarkCanvas(mark);
+    redrawMarks();
+    if (pages.parentElement) pages.parentElement.scrollTop = 0;
+  }
+
+  function setupMarkCanvas(mark) {
+    if (!mark) return;
+    if (viewer && viewer.marked) { mark.style.touchAction = 'auto'; mark.style.pointerEvents = 'none'; return; }
+    mark.style.touchAction = 'none';
+    mark.onpointerdown = function (e) {
+      if (!viewer) return;
+      const p = eventPoint(e, mark);
+      if (viewer.tool === 'text') {
+        const t = (prompt('写点什么？') || '').trim();
+        if (!t) return;
+        viewerPageMarks().push({ type: 'text', x: p[0], y: p[1], text: t, size: 0.04, color: '#1d2a24' });
+        redrawMarks(); saveViewerMarks();
+        return;
+      }
+      if (viewer.tool === 'erase') {
+        eraseAt(p[0], p[1], mark.width, mark.height);
+        return;
+      }
+      const o = viewer.tool === 'high'
+        ? { type: 'high', color: '#f0b429', width: 0.022, points: [p] }
+        : { type: 'pen', color: '#c0483c', width: 0.0035, points: [p] };
+      viewer.drawing = o;
+      viewerPageMarks().push(o);
+      try { mark.setPointerCapture(e.pointerId); } catch (err) {}
+      redrawMarks();
+      e.preventDefault();
+    };
+    mark.onpointermove = function (e) {
+      if (!viewer || !viewer.drawing) return;
+      const p = eventPoint(e, mark);
+      const pts = viewer.drawing.points;
+      const last = pts[pts.length - 1];
+      if (Math.abs(p[0] - last[0]) < 0.0005 && Math.abs(p[1] - last[1]) < 0.0005) return;
+      pts.push(p);
+      const ctx = mark.getContext('2d');
+      drawSegment(ctx, mark.width, mark.height, viewer.drawing, last, p);
+      e.preventDefault();
+    };
+    mark.onpointerup = function (e) {
+      if (!viewer) return;
+      viewer.drawing = null;
+      saveViewerMarks();
+      e.preventDefault();
+    };
+    mark.onpointercancel = function () { if (viewer) { viewer.drawing = null; saveViewerMarks(); } };
+  }
+
+  function eventPoint(e, canvas) {
+    const r = canvas.getBoundingClientRect();
+    return [
+      Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+      Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+    ];
+  }
+
+  function drawSegment(ctx, w, h, o, a, b) {
+    ctx.save();
+    ctx.globalAlpha = o.type === 'high' ? 0.35 : 1;
+    ctx.strokeStyle = o.color;
+    ctx.lineWidth = Math.max(1, o.width * w);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(a[0] * w, a[1] * h);
+    ctx.lineTo(b[0] * w, b[1] * h);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawMarkObj(ctx, w, h, o) {
+    if (o.type === 'text') {
+      ctx.save();
+      ctx.fillStyle = o.color || '#1d2a24';
+      ctx.font = Math.max(11, o.size * h) + 'px -apple-system, "PingFang SC", sans-serif';
+      ctx.textBaseline = 'top';
+      ctx.fillText(o.text, o.x * w, o.y * h);
+      ctx.restore();
+      return;
+    }
+    const pts = o.points || [];
+    for (let i = 1; i < pts.length; i++) drawSegment(ctx, w, h, o, pts[i - 1], pts[i]);
+    if (pts.length === 1) drawSegment(ctx, w, h, o, pts[0], pts[0]);
+  }
+
+  function redrawMarks() {
+    const mark = $('markCanvas');
+    if (!mark || !viewer) return;
+    const ctx = mark.getContext('2d');
+    ctx.clearRect(0, 0, mark.width, mark.height);
+    viewerPageMarks().forEach((o) => drawMarkObj(ctx, mark.width, mark.height, o));
+  }
+
+  function eraseAt(x, y, w, h) {
+    const objs = viewerPageMarks();
+    for (let i = objs.length - 1; i >= 0; i--) {
+      if (hitObject(objs[i], x, y, w, h)) {
+        objs.splice(i, 1);
+        redrawMarks(); saveViewerMarks();
+        return;
+      }
+    }
+  }
+
+  function hitObject(o, x, y, w, h) {
+    if (o.type === 'text') {
+      const tw = (o.text || '').length * o.size * 0.6;
+      const th = o.size * 1.4;
+      return x >= o.x && x <= o.x + tw && y >= o.y && y <= o.y + th;
+    }
+    const pts = o.points || [];
+    const px = x * w, py = y * h;
+    for (let i = 1; i < pts.length; i++) {
+      const ax = pts[i - 1][0] * w, ay = pts[i - 1][1] * h;
+      const bx = pts[i][0] * w, by = pts[i][1] * h;
+      if (distToSeg(px, py, ax, ay, bx, by) < 14) return true;
+    }
+    return false;
+  }
+
+  function distToSeg(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay;
+    if (dx === 0 && dy === 0) return Math.hypot(px - ax, py - ay);
+    let t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  }
+
+  function saveViewerMarks() {
+    if (!viewer || viewer.marked) return;
+    const noteEl = $('vmNote');
+    const note = noteEl ? noteEl.value : (viewer.marks.note || '');
+    viewer.marks.note = note;
+    db.fileMarks[viewer.fileId] = { pages: viewer.marks.pages, note, updatedAt: new Date().toISOString() };
+    save();
+  }
+
+  function vtool(tool) {
+    if (!viewer) return;
+    viewer.tool = tool;
+    Array.prototype.forEach.call(document.querySelectorAll('#viewer .vtool[data-tool]'), (b) => {
+      b.classList.toggle('on', b.getAttribute('data-tool') === tool);
+    });
+  }
+
+  function closeViewer() {
+    saveViewerMarks();
+    const el = $('viewer');
+    if (el) { el.classList.add('hidden'); el.innerHTML = ''; }
+    if (viewer && viewer.pdf) { try { viewer.pdf.destroy(); } catch (e) {} }
+    viewer = null;
+  }
+
+  async function uploadViewerMarks() {
+    if (!viewer || viewer.marked) return;
+    const f = viewer.file;
+    const note = ($('vmNote') && $('vmNote').value || '').trim();
+    saveViewerMarks();
+    if (viewer.type === 'docx') {
+      try {
+        const r = await QB.api('/files/' + f.id, { method: 'PATCH', body: { note } });
+        if (r && r.file) replaceCacheFile(r.file);
+        toast('旁注已上传');
+        closeViewer();
+        renderFiles();
+        if (r && r.file) showUpdatedFileDetail(r.file);
+      } catch (e) { toast('上传旁注失败：' + e.message); }
+      return;
+    }
+    toast('正在生成批注版…');
+    try {
+      let blob, ext;
+      if (viewer.type === 'pdf') { blob = await buildAnnotatedPdf(); ext = '.pdf'; }
+      else { blob = await buildAnnotatedImage(); ext = '.jpg'; }
+      const data = await blobToBase64(blob);
+      const name = f.name.replace(/\.(pdf|png|jpg|jpeg|webp|gif)$/i, '') + '-批注' + ext;
+      const r = await QB.api('/files/' + f.id + '/marks', { method: 'POST', body: { data, name, ext, note } });
+      if (r && r.file) replaceCacheFile(r.file);
+      toast('批注版已上传，原件保留');
+      closeViewer();
+      renderFiles();
+      if (r && r.file) showUpdatedFileDetail(r.file);
+    } catch (e) {
+      toast('上传批注失败：' + e.message);
+    }
+  }
+
+  function replaceCacheFile(file) {
+    const idx = db.filesCache.findIndex((x) => x.id === file.id);
+    if (idx >= 0) db.filesCache[idx] = file; else db.filesCache.push(file);
+    delete db.fileEdits[file.id];
+    save();
+  }
+
+  function showUpdatedFileDetail(file) {
+    if (modal && !modal.classList.contains('hidden') && file) openFileDetail(file.id);
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = reject;
+      r.readAsDataURL(blob);
+    });
+  }
+
+  async function buildAnnotatedImage() {
+    const base = $('baseCanvas');
+    const mark = $('markCanvas');
+    const c = document.createElement('canvas');
+    c.width = base.width; c.height = base.height;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(base, 0, 0);
+    ctx.drawImage(mark, 0, 0);
+    return new Promise((resolve) => c.toBlob((b) => resolve(b), 'image/jpeg', 0.88));
+  }
+
+  async function buildAnnotatedPdf() {
+    const pdf = viewer.pdf;
+    const pages = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const vp1 = page.getViewport({ scale: 1 });
+      const vp = page.getViewport({ scale: 1.6 });
+      const c = document.createElement('canvas');
+      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const objs = (viewer.marks.pages[String(i)] || []);
+      objs.forEach((o) => drawMarkObj(ctx, c.width, c.height, o));
+      const url = c.toDataURL('image/jpeg', 0.85);
+      pages.push({ jpeg: dataUrlBytes(url), pxW: c.width, pxH: c.height, w: vp1.width, h: vp1.height });
+    }
+    return imagesToPdf(pages);
+  }
+
+  function dataUrlBytes(url) {
+    const b64 = url.split(',')[1];
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  /** 把每页 JPEG 拼成一份只有图片的 PDF，用于“批注版”导出 */
+  function imagesToPdf(pages) {
+    const enc = new TextEncoder();
+    const parts = [];
+    let len = 0;
+    const offsets = [];
+    const add = (x) => {
+      const b = typeof x === 'string' ? enc.encode(x) : x;
+      parts.push(b);
+      len += b.length;
+    };
+    add('%PDF-1.4\n');
+    const total = 2 + pages.length * 3;
+    const kids = pages.map((p, i) => (3 + i * 3) + ' 0 R').join(' ');
+    offsets[1] = len;
+    add('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    offsets[2] = len;
+    add('2 0 obj\n<< /Type /Pages /Kids [' + kids + '] /Count ' + pages.length + ' >>\nendobj\n');
+    pages.forEach((p, i) => {
+      const po = 3 + i * 3, co = po + 1, io = po + 2;
+      offsets[po] = len;
+      add(po + ' 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + Math.round(p.w) + ' ' + Math.round(p.h) +
+        '] /Resources << /XObject << /Im0 ' + io + ' 0 R >> >> /Contents ' + co + ' 0 R >>\nendobj\n');
+      const content = 'q ' + Math.round(p.w) + ' 0 0 ' + Math.round(p.h) + ' 0 0 cm /Im0 Do Q';
+      offsets[co] = len;
+      add(co + ' 0 obj\n<< /Length ' + content.length + ' >>\nstream\n' + content + '\nendstream\nendobj\n');
+      offsets[io] = len;
+      add(io + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + p.pxW + ' /Height ' + p.pxH +
+        ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + p.jpeg.length + ' >>\nstream\n');
+      add(p.jpeg);
+      add('\nendstream\nendobj\n');
+    });
+    const xref = len;
+    add('xref\n0 ' + (total + 1) + '\n0000000000 65535 f \n');
+    for (let i = 1; i <= total; i++) add(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
+    add('trailer\n<< /Size ' + (total + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
+    return new Blob(parts, { type: 'application/pdf' });
+  }
+
+  function openExternalFile(f) {
+    if (QB.hasNative() && window.Native.openDoc) {
+      toast('正在下载，随后用系统应用打开…');
+      Native.openDoc(fileUrl(f), f.name);
+    } else {
+      window.open(fileUrl(f), '_blank');
     }
   }
 
@@ -1104,17 +1579,43 @@
       return;
     }
     if (act === 'open-file') {
-      const id = b.getAttribute('data-id');
-      const f = db.filesCache.find((x) => x.id === id);
-      if (!f) return;
-      if (QB.hasNative() && window.Native.openDoc) {
-        toast('正在下载，随后用系统应用打开…');
-        Native.openDoc(fileUrl(f), f.name);
-      } else {
-        window.open(fileUrl(f), '_blank');
+      const f = db.filesCache.find((x) => x.id === b.getAttribute('data-id'));
+      if (f) openExternalFile(f);
+      return;
+    }
+    if (act === 'view-file') { openViewer(b.getAttribute('data-id')); return; }
+    if (act === 'open-marked') {
+      const f = db.filesCache.find((x) => x.id === b.getAttribute('data-id'));
+      if (!f || !f.marked) return;
+      openViewer(f.id, { marked: true });
+      return;
+    }
+    if (act === 'viewer-close') { closeViewer(); return; }
+    if (act === 'vtool') { vtool(b.getAttribute('data-tool')); return; }
+    if (act === 'viewer-undo') {
+      if (viewer) { viewerPageMarks().pop(); redrawMarks(); saveViewerMarks(); }
+      return;
+    }
+    if (act === 'viewer-clear') {
+      if (viewer && confirm('清空本页的标注？')) {
+        viewer.marks.pages[String(viewer.page)] = [];
+        redrawMarks(); saveViewerMarks();
       }
       return;
     }
+    if (act === 'page-prev' && viewer && viewer.page > 1) {
+      saveViewerMarks();
+      viewer.page--;
+      renderPdfPage(viewer.page);
+      return;
+    }
+    if (act === 'page-next' && viewer && viewer.pdf && viewer.page < viewer.pdf.numPages) {
+      saveViewerMarks();
+      viewer.page++;
+      renderPdfPage(viewer.page);
+      return;
+    }
+    if (act === 'viewer-upload') { uploadViewerMarks(); return; }
     if (act === 'delete-file') {
       const id = b.getAttribute('data-id');
       if (!confirm('删除这个文件？服务器上的原件也会删掉。')) return;
@@ -1279,6 +1780,9 @@
       renderFiles();
       const box = $('fileSearch');
       if (box) { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) {} }
+    }
+    if (e.target && e.target.id === 'vmNote') {
+      saveViewerMarks();
     }
   });
 
