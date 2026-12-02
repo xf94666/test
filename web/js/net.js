@@ -29,8 +29,15 @@
     return obj;
   }
 
+  function serverBase() {
+    if (hasNative() && window.Native.server) return Native.server();
+    return location.origin;
+  }
+
   window.QB = window.QB || {};
   QB.api = api;
   QB.raw = raw;
   QB.hasNative = hasNative;
+  QB.serverBase = serverBase;
+  QB.fileUrl = (p) => serverBase() + p;
 })();
