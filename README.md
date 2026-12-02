@@ -2,13 +2,15 @@
 
 自用刷题系统：**只做安卓端**。手机里做题、导入 Word 试卷、看错题与统计；题库和答题记录放在自己的一台服务器上，不依赖域名和 HTTPS。
 
-工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.0.2`。
+工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.0.3`。
 
 ## 现在已经能做什么
 
 - 题库：服务端保存题库，客户端首次同步后缓存在本机；断网也能做题（答题记录联网后补传）。
 - 刷题：单选点一下即判分；多选选完提交；判断题点“正确/错误”；填空题输入后提交；大题答案默认隐藏，点“查看参考答案”才展开，再按 0.5 分步自评。
 - 浏览整卷：点题库上的「浏览整卷」连续看完整张卷子；可给每道题打星标、加知识点标签、按需展开参考答案；顶部可切换「只看标记」。
+- 资料库：Word / PDF / 图片统一当一个「文件」管，服务器自动发 `F0001` 这样的编号；可按分类、文件名、编号、知识点搜索；支持上传、查看、改分类/备注、替换文件、删除。
+- 打开文件：App 内先下载到本机 `Android/data/com.quizbook.local/files/docs`，再交给 WPS / 系统阅读器打开；改完可以回到 App「替换文件」，服务器版本 +1。
 - 分类：每道题带 `topic`（卷/章节/题型）和 `tags`，错题按题库归集；连续答对 2 次自动移出错题本。
 - 导入：`.docx` 试卷上传到服务器解析，先在手机上预览题量、题型、警告，再确认入库。
 - 更新：App 内「我的 → 检查更新」查 GitHub Releases 最新 tag，发现新版本就在 App 内下载 APK 并拉起系统安装器；启动时也会静默检查一次。
@@ -59,10 +61,27 @@ node tools\import.js "D:\School\3-1\复习资料\数据库系统概论期末模�
 
 实测该文件：110 题（单选 30 / 填空 26 / 判断 15 / 大题 39），25 个知识点，1 条重复警告。
 
+## 资料库：Word / PDF / 照片
+
+App 底部「资料」就是最简单的文件查看系统：
+
+- 上传：右上角「＋」选 Word、PDF 或相册照片；上传前填分类。服务器保存原件，并分配编号 `F0001`、`F0002`…
+- 搜索：按文件名、编号、分类、知识点即时过滤；分类可以用预置的，也可以自己输入。
+- 查看：图片在详情里直接预览；Word/PDF 点「打开文件」，会先下载到本机再交给系统里的 WPS / 阅读器。
+- 本地修改：详情里的文件名、分类、备注改了只存在本机（列表显示「未上传修改」），点「上传修改」才写回服务器。
+- 替换内容：在别的应用里改完 Word/PDF，回到 App 点「替换文件」重新上传，服务器保留同一个编号和分类，版本 `v2`。
+- 权限：每个文件有 `ownerId` 和 `visibility`（默认 `public`），列表只返回公开文件或自己的文件；还没有登录系统。
+
+**为什么不做内置 Word/PDF 编辑器**：在手机上可靠地编辑 docx/pdf 需要完整的排版引擎，成本远高于这个阶段需要。现在的做法是「本机打开外部应用改 → 回 App 替换上传」；元信息和备注可以先离线改、后上传，这已经能满足“先保留本地、确认后再上传”。
+
+原件位置：`data/library/<file_id>/original.<ext>`，元信息同目录 `meta.json`。
+
 ## 目录
 
 ```
 server/            Node 单进程：静态页 + /api/v1 + docx 切题 + 文件存储
+server/lib/files.js 资料库：上传、编号、搜索、分类、替换
+data/library/      资料原件与 meta.json
 web/               无框架前端：index.html / css / js（net.js 走 Native.api 或同源 fetch）
 android/           WebView 壳：MainActivity、Manifest、build.ps1、version.txt、dist/quizbook.apk
 tools/import.js    CLI 试解析 docx
@@ -80,6 +99,12 @@ docs/              设计文档与分支规范
 | POST | `/banks` | `{bank}` → 入库/覆盖，版本 +1 |
 | POST | `/attempts` | `{attempts}` → 追加答题记录 |
 | GET | `/stats?userId=` | 汇总统计 |
+| GET | `/files?q=&category=` | 资料库列表，按文件名/编号/分类过滤 |
+| POST | `/files` | `{name,data(base64),category,tags,note,id?}` → 上传或替换，自动编号 |
+| GET | `/files/:id` | 单个文件元信息 |
+| PATCH | `/files/:id` | 改 `name/category/tags/note/visibility` |
+| DELETE | `/files/:id` | 删除文件及原件 |
+| GET | `/files/:id/raw` | 下载/预览原件 |
 
 题库 schema `qbank/1`；题型 `single|multiple|judge|fill|essay`；大题保留 `answer[0]` 作为参考答案，由 UI 控制隐藏。
 
