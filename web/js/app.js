@@ -18,7 +18,6 @@
   let updateInfo = null;
   let updateQuiet = true;
   let fileQuery = '';
-  let fileCategory = '';
   let fileTrashMode = false;
   let replaceFileId = null;
   let uploadModeResolve = null;  // 图片上传前“压缩 / 原图”选择
@@ -674,41 +673,28 @@
 
   function appVersion() {
     try {
-      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.0.2';
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.0.9';
     } catch (e) {}
-    return '0.0.2';
+    return '0.0.9';
   }
 
   function renderMe() {
-    const all = db.attempts;
-    const correct = all.filter((a) => a.correct).length;
-    const days = {};
-    all.forEach((a) => { days[String(a.at || '').slice(0, 10)] = 1; });
-    const bs = banks();
-    const totalQ = bs.reduce((n, b) => n + (b.questions || []).length, 0);
-
     let html = '<div class="top"><h1>我的</h1></div>' +
-      '<div class="card">' +
-      '<div class="row"><span class="k">服务器</span><span class="v" style="max-width:52%;text-align:right;word-break:break-all">' + esc(serverLabel()) + '</span></div>' +
-      '<div class="row"><span class="k">应用版本</span><span class="v">' + esc(appVersion()) +
-      (updateInfo && updateInfo.hasUpdate ? ' · <b style="color:var(--green)">可更新 ' + esc(updateInfo.tag) + '</b>' : '') + '</span></div>' +
-      '<div class="row"><span class="k">缓存题库</span><span class="v">' + bs.length + ' 个 · ' + totalQ + ' 题</span></div>' +
-      '<div class="row"><span class="k">累计做题</span><span class="v">' + all.length + ' 题 · 正确率 ' + (all.length ? Math.round((correct / all.length) * 100) : 0) + '%</span></div>' +
-      '<div class="row"><span class="k">练习天数</span><span class="v">' + Object.keys(days).length + ' 天</span></div>' +
-      '<div class="actions" style="margin-top:12px">' +
-      '<button class="btn" data-act="check-update">检查更新</button>' +
-      '<button class="btn" data-act="edit-server">改服务器地址</button>' +
-      '<button class="btn ghost" data-act="sync">同步题库</button></div></div>';
-
-    html += '<div class="card"><p class="bank-title" style="margin-bottom:4px">导入题库</p>' +
-      '<div class="hint">支持 .docx 试卷：按「一、单项选择题 / 二、填空题 / 三、判断题 / 四、简答题…」和「【1】答案」自动切题，导入后先预览再入库。</div>' +
-      '<div class="actions"><button class="btn primary" data-act="pick-docx">选择 Word 文件</button></div></div>';
-
-    html += '<div class="card"><p class="bank-title" style="margin-bottom:4px">数据</p>' +
-      '<div class="hint">答题记录会尝试同步到服务器；离线时留在本机，联网后补传。</div>' +
-      '<div class="actions"><button class="btn danger" data-act="clear">清空本地数据</button></div></div>';
-
-    html += '<div class="hint" style="text-align:center;margin-top:20px">QuizBook ' + esc(appVersion()) + ' · 手机刷题</div>';
+      '<div class="settings-group">' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">服务器</div>' +
+      '<div class="setting-value">' + esc(serverLabel()) + '</div></div>' +
+      '<button class="btn small" data-act="edit-server">修改</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">版本</div>' +
+      '<div class="setting-value">' + esc(appVersion()) +
+      (updateInfo && updateInfo.hasUpdate ? ' · 可更新 ' + esc(updateInfo.tag) : '') + '</div></div>' +
+      '<button class="btn small" data-act="check-update">检查更新</button></div>' +
+      '</div>' +
+      '<div class="settings-group">' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">导入题库</div></div>' +
+      '<button class="btn primary small" data-act="pick-docx">选择 Word</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">本地数据</div></div>' +
+      '<button class="btn danger small" data-act="clear">清空</button></div>' +
+      '</div>';
     view.innerHTML = html;
   }
 
@@ -738,11 +724,6 @@
       _pending: !!(e.name != null || e.category != null || e.note != null),
     });
   }
-  function fileCategories() {
-    const set = ['期末试卷', '模拟卷', '复习资料', '错题整理', '课堂笔记', '待分类'];
-    db.filesCache.forEach((f) => { if (f.category && set.indexOf(f.category) < 0) set.push(f.category); });
-    return set;
-  }
   function fileUrl(f) { return QB.fileUrl('/api/v1/files/' + f.id + (f._marked ? '/marked' : '/raw')); }
 
   async function syncFiles(quiet) {
@@ -762,74 +743,77 @@
     }
   }
 
+  function fileBadge(f) {
+    const e = (f.ext || '').replace('.', '').toLowerCase();
+    if (e === 'pdf') return { label: 'PDF', cls: 'pdf' };
+    if (e === 'doc' || e === 'docx') return { label: 'DOC', cls: 'doc' };
+    if (['png', 'jpg', 'jpeg', 'webp', 'gif'].indexOf(e) >= 0) return { label: 'IMG', cls: 'img' };
+    return { label: (e || 'FILE').toUpperCase().slice(0, 4), cls: 'other' };
+  }
+
   function renderFiles() {
     if (fileTrashMode) { renderTrash(); return; }
-    const cats = fileCategories();
     const q = fileQuery.trim().toLowerCase();
     let list = db.filesCache.map(fileView);
-    if (fileCategory) list = list.filter((f) => f.category === fileCategory);
     if (q) {
       list = list.filter((f) => [f.name, f.code, f.category, (f.tags || []).join(' '), f.note]
         .join(' ').toLowerCase().includes(q));
     }
 
     const trashN = db.trashCache.length;
-    let html = '<div class="top"><h1>资料库<span class="sub">' + db.filesCache.length + ' 个文件</span></h1>' +
+    let html = '<div class="top explorer-top"><h1>资料库<span class="sub">' + list.length + ' 个项目</span></h1>' +
       '<div class="actions">' +
-      (trashN ? '<button class="btn ghost small" data-act="open-trash">垃圾站 ' + trashN + '</button>' : '') +
       '<button class="icon-btn" data-act="sync-files" title="刷新">↻</button>' +
-      '<button class="icon-btn" data-act="upload-file" title="上传">＋</button></div></div>' +
-      '<div class="file-search"><input id="fileSearch" class="text" placeholder="搜文件名、编号、分类、知识点" value="' + esc(fileQuery) + '"></div>' +
-      '<div class="chip-row"><button class="chip' + (fileCategory ? '' : ' on') + '" data-act="file-cat" data-cat="">全部</button>';
-    cats.forEach((c) => {
-      html += '<button class="chip' + (fileCategory === c ? ' on' : '') + '" data-act="file-cat" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
-    });
-    html += '</div>';
+      '<button class="btn primary small" data-act="upload-file">＋ 上传</button></div></div>' +
+      '<div class="explorer-toolbar">' +
+      '<label class="explorer-search"><span>⌕</span><input id="fileSearch" class="text" placeholder="搜索" value="' + esc(fileQuery) + '"></label>' +
+      (trashN ? '<button class="tool-btn" data-act="open-trash">垃圾站 <b>' + trashN + '</b></button>' : '') +
+      '</div>';
 
     if (!list.length) {
-      html += '<div class="empty"><h2>' + (db.filesCache.length ? '没有匹配的文件' : '资料库还是空的') + '</h2>' +
-        '<p>' + (db.filesCache.length ? '换个关键词或分类试试。' : '上传 Word、PDF 或相册里的照片，<br>每个文件会自动拿一个编号。') + '</p>' +
-        '<button class="btn primary" data-act="upload-file">上传第一个文件</button></div>';
+      html += '<div class="explorer-empty"><div>' + (db.filesCache.length ? '没有匹配的文件' : '资料库为空') + '</div>' +
+        (db.filesCache.length ? '' : '<button class="btn primary small" data-act="upload-file">上传文件</button>') + '</div>';
       view.innerHTML = html;
       return;
     }
 
-    html += '<div class="file-list">';
+    html += '<div class="explorer-table">' +
+      '<div class="explorer-head"><span>名称</span><span class="col-date">修改日期</span><span class="col-size">大小</span><span></span></div>';
     list.forEach((f) => {
-      html += '<div class="file-card" data-act="file-view" data-id="' + f.id + '">' +
-        '<div class="file-code">' + esc(f.code || '') + '</div>' +
-        '<div class="grow"><div class="file-name">' + esc(f.name) + '</div>' +
-        '<div class="file-meta">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · ' + esc(f.category || '未分类') +
-        ' · ' + fmtDate(f.updatedAt) + (f.marked ? ' · <b class="pending">有批注版</b>' : '') +
-        (f._pending ? ' · <b class="pending">未上传修改</b>' : '') + '</div></div>' +
-        '<button class="file-more" data-act="file-detail" data-id="' + f.id + '" title="文件信息与更多操作">⋯</button>' +
-        '<span class="file-ext">' + extLabel(f) + '</span></div>';
+      const badge = fileBadge(f);
+      const sub = [f.code, f.marked ? '有批注版' : '', f._pending ? '未上传修改' : ''].filter(Boolean).join(' · ');
+      html += '<div class="file-row" data-act="file-view" data-id="' + f.id + '">' +
+        '<span class="ftype ' + badge.cls + '">' + badge.label + '</span>' +
+        '<div class="file-primary"><div class="file-name">' + esc(f.name) + '</div>' +
+        '<div class="file-sub">' + esc(sub) + '</div></div>' +
+        '<span class="file-date">' + esc(fmtDate(f.updatedAt)) + '</span>' +
+        '<span class="file-size">' + esc(fmtSize(f.size)) + '</span>' +
+        '<button class="file-more" data-act="file-detail" data-id="' + f.id + '" title="更多">⋯</button></div>';
     });
-    html += '</div><div class="hint" style="text-align:center;margin-top:14px">点文件直接查看；右侧「⋯」看文件信息、替换或删除。</div>';
+    html += '</div><div class="explorer-status">共 ' + list.length + ' 个项目</div>';
     view.innerHTML = html;
   }
 
   function renderTrash() {
     const list = db.trashCache;
-    let html = '<div class="top"><h1>垃圾站<span class="sub">' + list.length + ' 个文件</span></h1>' +
-      '<button class="btn ghost small" data-act="close-trash">返回资料</button></div>' +
-      '<div class="hint" style="margin:0 0 12px">删除的文件先放这里，不占资料库列表，也不会立刻删原件。确认不要了再「彻底删除」。</div>';
+    let html = '<div class="top explorer-top"><h1>垃圾站<span class="sub">' + list.length + ' 个项目</span></h1>' +
+      '<button class="btn ghost small" data-act="close-trash">返回资料库</button></div>';
     if (!list.length) {
-      html += '<div class="empty"><h2>垃圾站是空的</h2><p>删除文件后会先出现在这里，可以还原。</p></div>';
+      html += '<div class="explorer-empty"><div>垃圾站为空</div></div>';
       view.innerHTML = html;
       return;
     }
-    html += '<div class="file-list">';
+    html += '<div class="explorer-table">' +
+      '<div class="explorer-head trash-head"><span>名称</span><span class="col-date">删除日期</span><span class="col-actions">操作</span></div>';
     list.forEach((f) => {
-      html += '<div class="file-card trash-card">' +
-        '<div class="file-code">' + esc(f.code || '') + '</div>' +
-        '<div class="grow"><div class="file-name">' + esc(f.name) + '</div>' +
-        '<div class="file-meta">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · ' + esc(f.category || '未分类') +
-        ' · 删除于 ' + fmtDate(f.trashedAt) + '</div>' +
-        '<div class="actions" style="margin-top:8px">' +
-        '<button class="btn small" data-act="restore-file" data-id="' + f.id + '">还原</button>' +
-        '<button class="btn ghost danger small" data-act="purge-file" data-id="' + f.id + '">彻底删除</button>' +
-        '</div></div></div>';
+      const badge = fileBadge(f);
+      html += '<div class="file-row trash-row">' +
+        '<span class="ftype ' + badge.cls + '">' + badge.label + '</span>' +
+        '<div class="file-primary"><div class="file-name">' + esc(f.name) + '</div>' +
+        '<div class="file-sub">' + esc(f.code || '') + '</div></div>' +
+        '<span class="file-date">' + esc(fmtDate(f.trashedAt)) + '</span>' +
+        '<div class="trash-actions"><button class="btn small" data-act="restore-file" data-id="' + f.id + '">还原</button>' +
+        '<button class="btn danger small" data-act="purge-file" data-id="' + f.id + '">彻底删除</button></div></div>';
     });
     html += '</div>';
     view.innerHTML = html;
@@ -841,8 +825,8 @@
     const f = fileView(raw);
     const peers = db.filesCache.filter((x) => x.id !== id && x.category === f.category).slice(0, 8);
     const related = peers.length
-      ? '<div class="related-index"><div class="label">同分类资料 · ' + esc(f.category || '未分类') + '</div><div class="chip-row">' +
-        peers.map((x) => '<button class="chip" data-act="file-view" data-id="' + x.id + '">' + esc(x.code) + ' ' + esc(x.name) + '</button>').join('') +
+      ? '<div class="related-index"><div class="label">相关资料</div><div class="related-list">' +
+        peers.map((x) => '<button class="related-row" data-act="file-view" data-id="' + x.id + '"><span>' + esc(x.code) + '</span>' + esc(x.name) + '</button>').join('') +
         '</div></div>'
       : '';
     let preview = '';
@@ -858,17 +842,16 @@
       (f.note ? '<div class="browse-answer" style="margin-top:10px"><div class="label">备注</div><div class="body">' + esc(f.note) + '</div></div>' : '') +
       related +
       '<div class="actions" style="margin-top:12px">' +
-      '<button class="btn primary" data-act="view-file" data-id="' + f.id + '">查看 / 批注</button>' +
-      (f.marked ? '<button class="btn" data-act="open-marked" data-id="' + f.id + '">查看批注版</button>' : '') +
-      '<button class="btn ghost small" data-act="replace-file" data-id="' + f.id + '">替换文件</button>' +
-      '<button class="btn ghost danger small" data-act="delete-file" data-id="' + f.id + '">移入垃圾站</button></div>' +
-      '<details class="edit-box"><summary>改名称 / 分类 / 备注</summary>' +
-      '<div class="label" style="margin-top:8px">改完先存在本机，点「上传修改」才写回服务器</div>' +
+      '<button class="btn primary" data-act="view-file" data-id="' + f.id + '">打开</button>' +
+      (f.marked ? '<button class="btn" data-act="open-marked" data-id="' + f.id + '">打开批注版</button>' : '') +
+      '<button class="btn small" data-act="replace-file" data-id="' + f.id + '">替换</button>' +
+      '<button class="btn danger small" data-act="delete-file" data-id="' + f.id + '">删除</button></div>' +
+      '<details class="edit-box"><summary>属性</summary>' +
       '<input class="text" id="feName" value="' + esc(f.name) + '" placeholder="文件名">' +
-      '<input class="text" id="feCat" value="' + esc(f.category || '') + '" placeholder="分类">' +
-      '<textarea class="text" id="feNote" rows="3" placeholder="备注 / 修订说明">' + esc(f.note || '') + '</textarea>' +
-      '<div class="actions"><button class="btn" data-act="save-local-edit" data-id="' + f.id + '">只保存到本机</button>' +
-      '<button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">上传修改</button></div></details>');
+      '<input class="text" id="feCat" value="' + esc(f.category || '') + '" placeholder="分类（可选）">' +
+      '<textarea class="text" id="feNote" rows="3" placeholder="备注">' + esc(f.note || '') + '</textarea>' +
+      '<div class="actions"><button class="btn" data-act="save-local-edit" data-id="' + f.id + '">保存</button>' +
+      '<button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">上传</button></div></details>');
   }
 
   function readFileEditForm() {
@@ -887,10 +870,10 @@
     const images = files.filter(isImageUpload);
     return new Promise((resolve) => {
       uploadModeResolve = resolve;
-      openModal('<h3>上传设置</h3>' +
-        '<div class="sub">共 ' + files.length + ' 个文件，其中 ' + images.length + ' 张图片。默认压缩后上传。</div>' +
+      openModal('<h3>上传图片</h3>' +
+        '<div class="sub">' + images.length + ' 张图片</div>' +
         '<label class="upload-raw"><input type="checkbox" id="rawUpload">' +
-        '<span><b>上传原图</b><br><i>不压缩、不缩尺寸，保留完整细节；图片较大时会占用更多流量和服务器空间。</i></span></label>' +
+        '<span><b>上传原图</b></span></label>' +
         '<div class="actions"><button class="btn" data-act="upload-mode-cancel">取消</button>' +
         '<button class="btn primary" data-act="upload-mode-ok">开始上传</button></div>');
     });
@@ -955,11 +938,6 @@
     }
     if (f.size > 25 * 1024 * 1024) { toast(f.name + ' 超过 25MB'); return false; }
     let cat = presetCategory || '待分类';
-    if (!replaceId && !presetCategory) {
-      const input = prompt('放到哪个分类？（期末试卷 / 模拟卷 / 复习资料 / 自定义）', '待分类');
-      if (input == null) return false;
-      cat = input.trim() || '待分类';
-    }
     toast('正在上传…');
     try {
       const data = await fileToBase64(f);
@@ -1090,16 +1068,16 @@
           '<button class="vtool" data-act="viewer-clear">清空本页</button>' +
           '<button class="vtool" data-act="viewer-clear-all">清空全部</button></div>' +
           '<div class="annot-list" id="annotList"></div>'
-        : '<div class="annot-tip">长按正文选中文字，可复制，或加入下方旁注。正文是只读排版。</div>';
+        : '<div class="annot-tip">长按正文选中文字</div>';
       panel = '<aside class="annot-panel hidden" id="annotPanel">' +
         '<div class="annot-head"><b>批注</b><button class="icon-btn" data-act="viewer-panel-close" title="收起面板，仍保持批注">✕</button></div>' +
-        (drawable ? '<div class="annot-status"><span id="annotCount">0</span> 处笔迹 · 自动存在本机</div>' : '<div class="annot-status">旁注自动存在本机</div>') +
+        (drawable ? '<div class="annot-status"><span id="annotCount">0</span> 处笔迹</div>' : '<div class="annot-status">旁注</div>') +
         (drawable ? '<div class="annot-colors"><span>颜色</span>' +
           ['#c0483c', '#2f6fd0', '#2f7d4f', '#1d2a24', '#f0b429'].map((c) =>
             '<button class="vcolor" data-act="vcolor" data-color="' + c + '" style="--c:' + c + '" title="选择颜色 ' + c + '"></button>'
           ).join('') + '</div>' : '') +
         tools +
-        '<div class="annot-note-label">' + (viewer.type === 'docx' ? '整份 Word 的旁注' : '整份文件的文字批注') + '</div>' +
+        '<div class="annot-note-label">' + (viewer.type === 'docx' ? '整份旁注' : '文字批注') + '</div>' +
         '<textarea id="vmNote" class="text" rows="3" placeholder="' + (viewer.type === 'docx' ? '写点说明或摘录…' : '写点文字批注…') + '">' + esc(viewer.marks.note || '') + '</textarea>' +
         '<button class="btn primary small" data-act="viewer-done" style="margin-top:8px">完成</button></aside>';
     }
@@ -1131,11 +1109,10 @@
     if (!viewer) return;
     const el = $('viewerSub');
     if (!el) return;
-    if (viewer.marked) { el.textContent = '批注版 · 只读 · 上下滑动'; return; }
-    if (viewer.type === 'pdf') el.textContent = '第 ' + viewer.page + ' / ' + viewer.pageCount + ' 页 · 上下滑动';
-    else if (viewer.type === 'image') el.textContent = '图片 · 上下滑动查看';
-    else el.textContent = 'Word · 长按选中文字 · 旁注自动存本机';
-    if (viewer.type !== 'docx') el.textContent += ' · 批注自动存本机';
+    if (viewer.marked) { el.textContent = '批注版 · 只读'; return; }
+    if (viewer.type === 'pdf') el.textContent = '第 ' + viewer.page + ' / ' + viewer.pageCount + ' 页';
+    else if (viewer.type === 'image') el.textContent = '图片';
+    else el.textContent = '长按选中文字';
   }
 
   function refreshAnnotUI() {
@@ -1833,9 +1810,9 @@
 
   function openServerModal() {
     const cur = QB.hasNative() ? (window.Native.server ? window.Native.server() : '') : '';
-    openModal('<h3>服务器地址</h3><div class="sub">局域网里填 http://电脑IP:8730；平板用 USB 测试可以填 http://127.0.0.1:8730（配合 adb reverse）。</div>' +
+    openModal('<h3>服务器地址</h3><div class="sub">例如 http://192.168.1.10:8730</div>' +
       '<input class="text" id="serverInput" value="' + esc(cur) + '" placeholder="http://192.168.1.10:8730">' +
-      '<div class="actions"><button class="btn" data-act="close-modal">取消</button><button class="btn primary" data-act="save-server">保存并测试</button></div>');
+      '<div class="actions"><button class="btn" data-act="close-modal">取消</button><button class="btn primary" data-act="save-server">保存</button></div>');
   }
 
   // ── 更新（GitHub Releases）──────────────────────────────────
@@ -2061,11 +2038,6 @@
       })();
       return;
     }
-    if (act === 'file-cat') {
-      fileCategory = b.getAttribute('data-cat') || '';
-      renderFiles();
-      return;
-    }
     if (act === 'file-view') {
       const id = b.getAttribute('data-id');
       if (modal && !modal.classList.contains('hidden')) closeModal();
@@ -2253,6 +2225,43 @@
       return;
     }
 
+    if (act === 'close-modal') { closeModal(); return; }
+    if (act === 'edit-server') { openServerModal(); return; }
+    if (act === 'save-server') {
+      const val = ($('serverInput') || {}).value || '';
+      if (QB.hasNative() && window.Native.setServer) {
+        Native.setServer(val.trim());
+        closeModal();
+        toast('已保存，正在测试…');
+        syncBanks(false);
+      } else {
+        toast('当前是网页版，服务器地址由访问地址决定');
+      }
+      return;
+    }
+    if (act === 'pick-docx') {
+      const input = $('fileDocx');
+      if (input) input.click();
+      return;
+    }
+    if (act === 'publish-import') { publishImport(); return; }
+    if (act === 'clear') {
+      openModal('<h3>清空本地数据</h3>' +
+        '<div class="confirm-text">会删除本机的题库缓存、答题记录、错题、批注和设置。服务器上的文件不受影响，此操作不能撤销。</div>' +
+        '<div class="actions"><button class="btn" data-act="close-modal">取消</button>' +
+        '<button class="btn danger" data-act="clear-confirm">清空</button></div>');
+      return;
+    }
+    if (act === 'clear-confirm') {
+      closeModal();
+      localStorage.removeItem(LS_KEY);
+      db = load();
+      pendingBank = null;
+      toast('已清空本地数据');
+      showTab('files');
+      return;
+    }
+
     const s = db.session;
     if (!s) return;
     const bank = db.banks[s.bankId];
@@ -2340,43 +2349,6 @@
       startSession(bankId, 'wrong');
       return;
     }
-    if (act === 'close-modal') {
-      if (uploadModeResolve) {
-        const cb = uploadModeResolve;
-        uploadModeResolve = null;
-        cb({ ok: false, raw: false });
-      }
-      closeModal();
-      return;
-    }
-    if (act === 'edit-server') { openServerModal(); return; }
-    if (act === 'save-server') {
-      const val = ($('serverInput') || {}).value || '';
-      if (QB.hasNative() && window.Native.setServer) {
-        Native.setServer(val.trim());
-        closeModal();
-        toast('已保存，正在测试…');
-        syncBanks(false);
-      } else {
-        toast('当前是网页版，服务器地址由访问地址决定');
-      }
-      return;
-    }
-    if (act === 'pick-docx') {
-      const input = $('fileDocx');
-      if (input) input.click();
-      return;
-    }
-    if (act === 'publish-import') { publishImport(); return; }
-    if (act === 'clear') {
-      if (!confirm('清空本机的题库、答题记录和错题？服务器上的不受影响。')) return;
-      localStorage.removeItem(LS_KEY);
-      db = load();
-      pendingBank = null;
-      toast('已清空');
-      showTab('files');
-      return;
-    }
   });
 
   // 大题输入实时保存，重渲染不丢
@@ -2418,17 +2390,11 @@
       raw = !!opt.raw;
     }
     if (target) { uploadFile(files[0], target, undefined, false, raw && isImageUpload(files[0])); return; }
-    let cat = null;
-    if (files.length > 1) {
-      const input = prompt('这批 ' + files.length + ' 个文件放到哪个分类？（期末试卷 / 模拟卷 / 复习资料 / 自定义）', '待分类');
-      if (input == null) return;
-      cat = input.trim() || '待分类';
-    }
     let done = 0;
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       if (files.length > 1) toast('正在上传 ' + (i + 1) + ' / ' + files.length + '：' + f.name);
-      const ok = await uploadFile(f, undefined, cat, files.length > 1, raw && isImageUpload(f));
+      const ok = await uploadFile(f, undefined, null, files.length > 1, raw && isImageUpload(f));
       if (ok) done++;
     }
     if (files.length > 1) {
