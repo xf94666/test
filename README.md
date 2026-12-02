@@ -2,7 +2,7 @@
 
 自用资料与刷题系统：**只做安卓端**。资料、收藏/错题、我的三个标签；题库和资料放在自己的一台服务器上，不依赖域名和 HTTPS。
 
-工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.0.9`。
+工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.1.0`。
 
 ## 现在已经能做什么
 
@@ -24,7 +24,10 @@
 - 更新：App 内「我的 → 检查更新」查 GitHub Releases 最新 tag，发现新版本就在 App 内下载 APK 并拉起系统安装器；启动时也会静默检查一次。
 - 统计：今日题数/正确率、题库进度、累计正确率、练习天数；答题记录按月写入服务器。
 
-当前未做：Excel/PDF/Markdown 导入、拍照识题、题库在线编辑、多用户登录（数据结构已按 `userId` 预留，固定 `u1`）。
+- 账号与群组：第一个账号直接创建；之后用服务器控制台显示的邀请码加入同一个「我的圈子」。每人有独立 token、题库、答题记录和本地缓存；同为群组成员的公开资料可共享，标记为私有的文件只有本人能看。
+- 资料权限：共享文件可以打开和批注，但替换、删除、改属性只允许文件所有者；服务器会二次校验，不是只在前端藏按钮。
+
+当前未做：Excel/PDF/Markdown 导入、拍照识题、题库在线编辑、多群组管理。
 
 ## 跑起来
 
@@ -35,6 +38,8 @@ node server\server.js
 ```
 
 数据写在 `data\`，可用环境变量 `QUIZBOOK_DATA` 改到别处。端口默认 `8730`。
+
+第一次打开会要求创建账号，第一个账号无需邀请。之后的人加入「我的圈子」需要邀请码：服务端启动日志会打印，或看 `data\invite.txt`；也可用 `QUIZBOOK_INVITE` 固定。账号、token 密钥和邀请码都是很小的本地文件，不占多少内存。
 
 ## 平板 / 手机测试
 
@@ -109,9 +114,15 @@ docs/              设计文档与分支规范
 
 ## API（`/api/v1`）
 
+除 `/auth/status`、`/auth/register`、`/auth/login` 外，所有 `/api/v1` 请求都要带 `Authorization: Bearer <token>`；文件流也认 `?token=`，方便图片和 PDF 直接加载。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/meta` | 名称、apiVersion、版本、userId |
+| GET | `/auth/status` | 是否还没创建账号、群组名（无需 token） |
+| POST | `/auth/register` | `{name, pin, invite}` → `{token, user}` |
+| POST | `/auth/login` | `{name, pin}` → `{token, user}` |
+| GET | `/auth/me` | 当前账号 |
+| GET | `/meta` | 名称、apiVersion、版本、current user |
 | GET | `/banks` | 题库列表（不含题目） |
 | GET | `/banks/:id` | 单个题库（含题目） |
 | POST | `/import/docx` | `{name, data(base64)}` → 解析预览，不入库 |
@@ -162,6 +173,7 @@ git push origin v0.0.2
 - 切题依赖标题和答案区格式；格式差异大的资料会进警告列表，需要人工改文档或后续加编辑器。
 - 单用户固定 `u1`，没有登录和鉴权；不要把端口直接暴露到公网，远程用 Tailscale/WireGuard。
 - 平板是 HyperOS/MIUI 时，`adb install` 可能被“USB 安装/身份验证”拦住，需要在平板上手动确认一次。
+
 
 
 
