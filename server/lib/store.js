@@ -58,10 +58,31 @@ export function readBank(dataDir, id) {
 export function appendAttempts(dataDir, userId, attempts) {
   const dir = path.join(dataDir, 'users', userId, 'attempts');
   ensureDir(dir);
+  const seen = new Set();
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.jsonl')) continue;
+    for (const line of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try { const a = JSON.parse(line); if (a && a.id) seen.add(a.id); } catch (e) { /* 跳过坏行 */ }
+    }
+  }
+  const fresh = (attempts || []).filter((a) => {
+    if (!a || !a.id || seen.has(a.id)) return false;
+    seen.add(a.id);
+    return true;
+  });
+  if (!fresh.length) return;
   const now = new Date();
   const name = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}.jsonl`;
-  const lines = (attempts || []).map((a) => JSON.stringify({ ...a, userId })).join('\n');
-  if (lines) fs.appendFileSync(path.join(dir, name), lines + '\n');
+  const lines = fresh.map((a) => JSON.stringify({ ...a, userId })).join('\n');
+  fs.appendFileSync(path.join(dir, name), lines + '\n');
+}
+
+function attemptDay(a) {
+  if (a && /^\d{4}-\d{2}-\d{2}$/.test(String(a.day || ''))) return String(a.day);
+  const d = new Date(a && a.at ? a.at : '');
+  if (isNaN(d.getTime())) return String((a && a.at) || '').slice(0, 10);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 export function stats(dataDir, userId) {
@@ -77,7 +98,7 @@ export function stats(dataDir, userId) {
       let a; try { a = JSON.parse(line); } catch (e) { continue; }
       out.total++;
       if (a.correct) out.correct++;
-      const d = String(a.at || '').slice(0, 10);
+      const d = attemptDay(a);
       if (d) out.days[d] = (out.days[d] || 0) + 1;
       if (d === ymd) { out.today++; if (a.correct) out.todayCorrect++; }
     }

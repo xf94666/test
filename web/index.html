@@ -3,17 +3,31 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f6f5f1">
-<title>刷题本</title>
+<meta name="theme-color" content="#0b1118">
+<title>资料与记录</title>
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
 <div id="app">
+  <aside class="side" id="sideNavWrap">
+    <div class="side-logo"><i>Q</i>QuizBook</div>
+    <nav class="side-nav" id="sideNav">
+      <button data-tab="files" class="on"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg><span>资料</span></button>
+      <button data-tab="records"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg><span>做题记录</span></button>
+    </nav>
+    <div class="side-sec">设置</div>
+    <nav class="side-nav">
+      <button data-act="open-about"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg><span>关于</span></button>
+    </nav>
+    <div class="side-user hidden" id="sideUser">
+      <div class="side-avatar" id="sideUserAvatar">L</div>
+      <div class="side-user-text"><b id="sideUserName">Lin</b><span id="sideUserRole">我的圈子</span></div>
+    </div>
+  </aside>
   <main id="view"></main>
   <nav id="tabs" class="tabs">
-    <button data-tab="files" class="on">资料</button>
-    <button data-tab="wrong">错题</button>
-    <button data-tab="me">我的</button>
+    <button data-tab="files" class="on"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg><span>资料</span></button>
+    <button data-tab="records"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg><span>记录</span></button>
   </nav>
 </div>
 <div id="modal" class="modal hidden"><div class="modal-body" id="modalBody"></div></div>

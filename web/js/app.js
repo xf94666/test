@@ -24,7 +24,13 @@
   let updateInfo = null;
   let updateQuiet = true;
   let fileQuery = '';
+  let fileCategory = '';
   let fileTrashMode = false;
+  let libraryMode = 'banks';   // 旧版刷题页遗留，当前不再使用
+  let recordsOpen = false;
+  let activeWrongSet = '';
+  let recordFilter = '';
+  let updateAutoStarted = false;
   let replaceFileId = null;
   let uploadModeResolve = null;  // 图片上传前“压缩 / 原图”选择
   let viewer = null;        // 内置查看器状态
@@ -38,6 +44,14 @@
   function pad(n) { return String(n).padStart(2, '0'); }
   function ymd(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
   function today() { return ymd(new Date()); }
+  function dayOfAttempt(a) {
+    if (!a) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(a.day || ''))) return String(a.day);
+    const raw = String(a.at || '');
+    const d = new Date(raw);
+    if (!isNaN(d.getTime())) return ymd(d);
+    return raw.slice(0, 10);
+  }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
   function fmtDur(ms) {
     const s = Math.max(0, Math.floor(ms / 1000));
@@ -64,6 +78,8 @@
     if (!d.fileMarks || typeof d.fileMarks !== 'object') d.fileMarks = {};
     if (!Array.isArray(d.filesCache)) d.filesCache = [];
     if (!Array.isArray(d.trashCache)) d.trashCache = [];
+    if (!Array.isArray(d.wrongSets)) d.wrongSets = [];
+    if (!Array.isArray(d.records)) d.records = [];
     if (!d.settings || typeof d.settings !== 'object') d.settings = {};
     if (typeof d.settings.goal !== 'number') d.settings.goal = 20;
     if (d.session && !Array.isArray(d.session.ids)) d.session = null;
@@ -88,28 +104,47 @@
   function storageKeyFor(id) { return id === 'u1' ? LS_BASE : LS_BASE + ':' + id; }
   function initials(name) { return String(name || '?').trim().slice(0, 1).toUpperCase(); }
 
+  function renderSideUser(user) {
+    const wrap = $('sideUser');
+    if (!wrap) return;
+    if (!user) { wrap.classList.add('hidden'); return; }
+    wrap.classList.remove('hidden');
+    const av = $('sideUserAvatar');
+    const nm = $('sideUserName');
+    const role = $('sideUserRole');
+    if (av) av.textContent = initials(user.name || '?');
+    if (nm) nm.textContent = user.name || '';
+    if (role) role.textContent = (user.groupName || '我的圈子') + (user.isOwner ? ' · 群主' : '');
+  }
+
   function renderAuth(status) {
     authStatus = status || authStatus || { needsSetup: true, groupName: '我的圈子' };
     const setup = !!authStatus.needsSetup;
     authMode = setup ? 'register' : authMode;
     if (view) view.innerHTML =
       '<div class="auth-wrap">' +
-      '<div class="auth-brand"><div class="auth-mark">Q</div><div class="auth-name">QuizBook</div>' +
-      '<div class="auth-slogan">资料与刷题，放在自己的服务器上</div></div>' +
+      '<div class="auth-brand"><div class="auth-brand-top"><div class="auth-mark">Q</div>' +
+      '<div class="auth-name">QuizBook</div></div>' +
+      '<div class="auth-copy">资料，<br>放在自己的服务器上。</div>' +
+      '<div class="auth-slogan">试卷文件按账号隔离；做题记录保存在本机。</div>' +
+      '<div class="auth-serverline">' + esc(QB.serverBase()) + '</div></div>' +
       '<div class="auth-card">' +
+      '<h1 class="auth-heading">' + (setup ? '创建第一个账号' : (authMode === 'login' ? '登录' : '加入圈子')) + '</h1>' +
       (setup ? '' :
         '<div class="auth-switch">' +
         '<button data-act="auth-mode" data-mode="login" class="' + (authMode === 'login' ? 'on' : '') + '">登录</button>' +
         '<button data-act="auth-mode" data-mode="register" class="' + (authMode === 'register' ? 'on' : '') + '">加入</button>' +
         '</div>') +
       (authStatus && authStatus.offline ? '<div class="auth-alert">连不上服务器，请检查服务是否启动或更换地址。</div>' : '') +
-      (setup ? '<div class="auth-lead">创建第一个账号。这台服务器上的旧资料会归到这个账号。</div>' : '') +
+      (setup ? '<div class="auth-lead">这台服务器上的旧资料会归到这个账号。</div>' : '') +
       '<label class="auth-label">名字<input id="authName" class="text auth-input" autocomplete="username" placeholder="例如 小林"></label>' +
       '<label class="auth-label">6 位 PIN<input id="authPin" class="text auth-input" inputmode="numeric" maxlength="6" type="password" autocomplete="current-password" placeholder="••••••"></label>' +
       (authMode === 'register' && !setup ? '<label class="auth-label">邀请码<input id="authInvite" class="text auth-input" autocapitalize="characters" placeholder="向服务器主人索取"></label>' : '') +
       '<button class="btn primary auth-submit" data-act="auth-submit">' + (authMode === 'login' ? '进入资料库' : (setup ? '创建账号' : '加入群组')) + '</button>' +
       '<div class="auth-server"><span>' + esc(QB.serverBase()) + '</span><button data-act="edit-server">换服务器</button></div>' +
       '</div></div>';
+    document.body.classList.add('auth-mode');
+    renderSideUser(null);
     const tabs = $('tabs');
     if (tabs) tabs.classList.add('hidden');
     const viewerEl = $('viewer');
@@ -143,6 +178,8 @@
     saveAuth();
     const tabs = $('tabs');
     if (tabs) tabs.classList.remove('hidden');
+    document.body.classList.remove('auth-mode');
+    renderSideUser(user);
     showTab('files');
     initSync();
   }
@@ -206,7 +243,7 @@
   }
   function todayAttempts() {
     const d = today();
-    return db.attempts.filter((a) => String(a.at || '').slice(0, 10) === d);
+    return db.attempts.filter((a) => dayOfAttempt(a) === d);
   }
 
   // ── 题库同步 / 上传记录 ──────────────────────────────────
@@ -235,28 +272,31 @@
   async function flushAttempts() {
     const pending = db.attempts.filter((a) => !a.synced);
     if (!pending.length) return;
+    const batch = pending.slice(0, 200);
     try {
-      await QB.api('/attempts', { method: 'POST', body: { attempts: pending.slice(-200) } });
-      db.attempts.forEach((a) => { if (!a.synced) a.synced = true; });
+      await QB.api('/attempts', { method: 'POST', body: { attempts: batch } });
+      const sent = new Set(batch.map((a) => a.id));
+      db.attempts.forEach((a) => { if (sent.has(a.id)) a.synced = true; });
       save();
     } catch (e) { /* 离线，下次再传 */ }
   }
 
   // ── 路由 ─────────────────────────────────────────────────
-  function showTab(name) {
-    tab = name;
-    Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), (b) => {
+  function markTab(name) {
+    Array.prototype.forEach.call(document.querySelectorAll('#tabs button, .side-nav button'), (b) => {
       b.classList.toggle('on', b.getAttribute('data-tab') === name);
     });
+  }
+
+  function showTab(name) {
+    tab = name;
+    recordsOpen = false;
+    markTab(name);
     render();
   }
 
   function render() {
-    if (browse) { renderBrowse(); return; }
-    if (db.session) { renderQuiz(); return; }
-    if (tab === 'wrong') renderWrong();
-    else if (tab === 'files') renderFiles();
-    else if (tab === 'me') renderMe();
+    if (tab === 'records') renderRecords();
     else renderFiles();
   }
 
@@ -615,6 +655,7 @@
       bankId: s.bankId,
       qid: q.id,
       at: new Date().toISOString(),
+      day: today(),
       correct: !!correct,
       ms: s.qStart ? Date.now() - s.qStart : 0,
       mode: s.mode,
@@ -683,12 +724,38 @@
   }
 
   // ── 错题本 ───────────────────────────────────────────────
+  function wrongCountForBanks(ids) {
+    const set = new Set(ids || []);
+    return Object.keys(db.wrong).filter((k) => set.has(k.split(':')[0])).length;
+  }
+
   function renderWrong() {
     const bs = banks();
     const wrongTotal = Object.keys(db.wrong).length;
     const starTotal = Object.keys(db.notes).filter((k) => db.notes[k] && db.notes[k].star).length;
-    let html = '<div class="top"><h1>错题与收藏<span class="sub">错题 ' + wrongTotal + ' · 收藏 ' + starTotal + '</span></h1>' +
-      '<button class="icon-btn" data-act="sync">↻</button></div>';
+    let activeSet = db.wrongSets.find((s) => s.id === activeWrongSet);
+    if (activeWrongSet && !activeSet) activeWrongSet = '';
+    const activeBankIds = activeSet ? (activeSet.bankIds || []) : null;
+    const activeCount = activeSet ? wrongCountForBanks(activeBankIds) : wrongTotal;
+    const visibleBanks = activeBankIds ? bs.filter((b) => activeBankIds.indexOf(b.id) >= 0) : bs;
+
+    let html = '<div class="top"><h1>错题与收藏<span class="sub">' +
+      (activeSet ? esc(activeSet.name) + ' · 错题 ' + activeCount : '错题 ' + wrongTotal + ' · 收藏 ' + starTotal) +
+      '</span></h1><button class="icon-btn" data-act="sync">↻</button></div>';
+
+    if (db.wrongSets.length || wrongTotal) {
+      html += '<div class="wrong-set-bar">' +
+        '<button class="chip ' + (!activeSet ? 'on' : '') + '" data-act="wrong-set" data-set="">全部 ' + wrongTotal + '</button>';
+      for (const s of db.wrongSets) {
+        const n = wrongCountForBanks(s.bankIds);
+        html += '<button class="chip ' + (activeSet && activeSet.id === s.id ? 'on' : '') + '" data-act="wrong-set" data-set="' +
+          esc(s.id) + '">' + esc(s.name) + ' ' + n + '</button>';
+      }
+      if (wrongTotal) html += '<button class="chip add" data-act="new-wrong-set">＋ 错题集</button>';
+      if (activeSet) html += '<button class="chip danger" data-act="delete-wrong-set">删除当前</button>';
+      html += '</div>';
+    }
+
     if (!wrongTotal && !starTotal) {
       html += '<div class="empty"><h2>这里还是空的</h2><p>做错的题会自动进来；在「浏览整卷」里点星标，也会收藏到这里。</p></div>';
       if (bs.length) {
@@ -702,9 +769,14 @@
       view.innerHTML = html;
       return;
     }
-    for (const bank of bs) {
+
+    if (activeSet && !activeCount) {
+      html += '<div class="empty"><h2>这个错题集是空的</h2><p>重练后答对的题会移出错题集，你也可以删除它重新建。</p></div>';
+    }
+
+    for (const bank of visibleBanks) {
       const keys = wrongKeysOfBank(bank.id);
-      const stars = starredKeysOfBank(bank.id);
+      const stars = activeSet ? [] : starredKeysOfBank(bank.id);
       if (!keys.length && !stars.length) continue;
       html += '<div class="card"><div class="bank-head"><div style="flex:1"><p class="bank-title">' + esc(bank.title) +
         '</p><div class="bank-meta">' +
@@ -748,6 +820,22 @@
     view.innerHTML = html;
   }
 
+  function openWrongSetModal() {
+    const bs = banks().filter((b) => wrongKeysOfBank(b.id).length);
+    if (!bs.length) { toast('还没有错题，先做几题'); return; }
+    let html = '<h3>新建错题集</h3>' +
+      '<div class="field"><label>名字</label><input id="wsName" placeholder="例如：数据库高频错题" maxlength="20"></div>' +
+      '<div class="sec-label">包含哪些卷子</div>';
+    for (const b of bs) {
+      html += '<label class="ws-bank"><input type="checkbox" name="wsBank" value="' + b.id + '" checked>' +
+        '<span>' + esc(b.title) + '</span><em>' + wrongKeysOfBank(b.id).length + ' 题</em></label>';
+    }
+    html += '<div class="actions"><button class="btn" data-act="close-modal">取消</button>' +
+      '<button class="btn primary" data-act="save-wrong-set">保存</button></div>';
+    openModal(html);
+    setTimeout(() => { const el = $('wsName'); if (el) el.focus(); }, 50);
+  }
+
   // ── 我的 ─────────────────────────────────────────────────
   function serverLabel() {
     try {
@@ -758,9 +846,9 @@
 
   function appVersion() {
     try {
-      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.1.1';
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.0';
     } catch (e) {}
-    return '0.1.1';
+    return '0.2.0';
   }
 
   function renderMe() {
@@ -770,6 +858,11 @@
       '<div class="me-card"><span class="me-avatar">' + esc(initials(name)) + '</span>' +
       '<div class="me-id"><b>' + esc(name) + '</b><span>' + esc(group) + '</span></div>' +
       (currentUser ? '<button class="text-btn" data-act="logout">退出</button>' : '') + '</div>' +
+      '<div class="settings-group">' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">做题记录</div>' +
+      '<div class="setting-value">今日 ' + todayAttempts().length + ' 题 · 累计 ' + db.attempts.length + ' 题</div></div>' +
+      '<button class="btn small" data-act="open-records">查看</button></div>' +
+      '</div>' +
       '<div class="settings-group">' +
       '<div class="setting-row"><div class="setting-main"><div class="setting-title">服务器</div>' +
       '<div class="setting-value">' + esc(serverLabel()) + '</div></div>' +
@@ -785,6 +878,70 @@
       '<div class="setting-row"><div class="setting-main"><div class="setting-title">本地数据</div></div>' +
       '<button class="btn danger small" data-act="clear">清空</button></div>' +
       '</div>';
+    view.innerHTML = html;
+  }
+
+  function fmtRecordTime(s) {
+    const d = new Date(s);
+    if (isNaN(d.getTime())) return '';
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function openRecordModal(id) {
+    const rec = id ? (db.records || []).find((x) => x.id === id) : null;
+    const options = '<option value="">不关联试卷</option>' +
+      db.filesCache.map((f) => '<option value="' + esc(f.id) + '"' +
+        (rec && rec.paperId === f.id ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('');
+    openModal('<h3>' + (rec ? '编辑记录' : '新建记录') + '</h3>' +
+      '<div class="field"><label>关联试卷</label><select id="recordPaper" class="text">' + options + '</select></div>' +
+      '<div class="field"><label>记录内容</label><textarea id="recordText" class="text" rows="10" placeholder="写下这次做题的情况、错的地方、下次要注意什么…">' +
+      esc(rec ? rec.content : '') + '</textarea></div>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">取消</button>' +
+      '<button class="btn primary" data-act="save-record" data-id="' + (rec ? esc(rec.id) : '') + '">保存</button></div>');
+    setTimeout(() => { const el = $('recordText'); if (el) el.focus(); }, 50);
+  }
+
+  function renderRecords() {
+    const all = (db.records || []).slice().sort((a, b) =>
+      String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+    const seen = {};
+    if (recordFilter && !all.some((r) => (r.paperId || '') === recordFilter)) recordFilter = '';
+    const list = recordFilter ? all.filter((r) => (r.paperId || '') === recordFilter) : all;
+
+    let html = '<div class="top"><h1>做题记录<span class="sub">' + all.length + ' 条</span></h1>' +
+      '<button class="btn primary small" data-act="new-record">＋ 新建</button></div>';
+
+    if (all.length) {
+      const papers = [];
+      all.forEach((r) => {
+        const key = r.paperId || '';
+        if (!seen[key]) { seen[key] = true; papers.push({ id: key, name: r.paperName || '未关联试卷' }); }
+      });
+      html += '<div class="cat-bar"><button class="chip ' + (!recordFilter ? 'on' : '') +
+        '" data-act="record-filter" data-paper="">全部</button>';
+      papers.forEach((p) => {
+        html += '<button class="chip ' + (recordFilter === p.id ? 'on' : '') + '" data-act="record-filter" data-paper="' +
+          esc(p.id) + '">' + esc(p.name) + '</button>';
+      });
+      html += '</div>';
+    }
+
+    if (!list.length) {
+      html += '<div class="empty"><h2>' + (all.length ? '这个筛选下没有记录' : '还没有做题记录') + '</h2>' +
+        '<p>' + (all.length ? '换一个试卷筛选试试。' : '可以关联一份资料，也可以直接写一条记录。') + '</p>' +
+        '<button class="btn primary" data-act="new-record">写第一条记录</button></div>';
+      view.innerHTML = html;
+      return;
+    }
+
+    list.forEach((r) => {
+      html += '<div class="record-card">' +
+        '<div class="record-card-head"><span class="record-paper">' + esc(r.paperName || '未关联试卷') + '</span>' +
+        '<span class="record-date">' + esc(fmtRecordTime(r.updatedAt || r.createdAt)) + '</span></div>' +
+        '<div class="record-body">' + esc(r.content || '').replace(/\n/g, '<br>') + '</div>' +
+        '<div class="record-actions"><button class="btn ghost small" data-act="edit-record" data-id="' + esc(r.id) + '">编辑</button>' +
+        '<button class="btn danger small" data-act="delete-record" data-id="' + esc(r.id) + '">删除</button></div></div>';
+    });
     view.innerHTML = html;
   }
 
@@ -841,50 +998,104 @@
     return { label: (e || 'FILE').toUpperCase().slice(0, 4), cls: 'other' };
   }
 
+  function materialCategories() {
+    const out = [];
+    db.filesCache.forEach((f) => {
+      const c = String(f.category || '待分类');
+      if (out.indexOf(c) < 0) out.push(c);
+    });
+    return out;
+  }
+
+  function isTextFile(f) {
+    const ext = (f && f.ext || '').toLowerCase();
+    return ext === '.txt' || ext === '.md';
+  }
+
+  function openNewPaper() {
+    const cats = materialCategories();
+    const options = cats.map((c) => '<option value="' + esc(c) + '"></option>').join('');
+    openModal('<h3>新建试卷</h3>' +
+      '<div class="field"><label>试卷名称</label><input id="paperName" class="text" maxlength="80" placeholder="例如：数据库期末卷"></div>' +
+      '<div class="field"><label>分类</label><input id="paperCategory" class="text" list="paperCats" maxlength="20" placeholder="例如：期末试卷"><datalist id="paperCats">' + options + '</datalist></div>' +
+      '<div class="field"><label>内容</label>' +
+      '<div class="seg"><button class="on" data-act="paper-kind" data-kind="file">上传文件</button>' +
+      '<button data-act="paper-kind" data-kind="text">粘贴文本</button></div>' +
+      '<div id="paperFileBox"><input type="file" id="paperFile" class="paper-file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.gif,.txt,.md">' +
+      '<div class="hint">支持 PDF、Word、图片或文本文件，单文件不超过 25MB。</div></div>' +
+      '<div id="paperTextBox" class="hidden"><textarea id="paperText" class="text" rows="8" placeholder="把试卷内容粘贴到这里"></textarea></div></div>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">取消</button>' +
+      '<button class="btn primary" data-act="save-paper">保存</button></div>');
+    setTimeout(() => { const el = $('paperName'); if (el) el.focus(); }, 50);
+  }
+
+  function openTextPaper(f) {
+    openModal('<h3>' + esc(f.name) + '</h3><div class="sub">' + esc(f.category || '待分类') + '</div>' +
+      '<pre class="text-paper" id="textPaperBody">正在读取…</pre>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">关闭</button></div>');
+    (async () => {
+      try {
+        const res = await fetch(fileUrl(f));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = await res.text();
+        const el = $('textPaperBody');
+        if (el) el.textContent = text || '（空文件）';
+      } catch (e) {
+        const el = $('textPaperBody');
+        if (el) el.textContent = '读取失败：' + e.message;
+      }
+    })();
+  }
+
   function renderFiles() {
     if (fileTrashMode) { renderTrash(); return; }
+    const cats = materialCategories();
+    if (fileCategory && cats.indexOf(fileCategory) < 0) fileCategory = '';
     const q = fileQuery.trim().toLowerCase();
     let list = db.filesCache.map(fileView);
+    if (fileCategory) list = list.filter((f) => f.category === fileCategory);
     if (q) {
       list = list.filter((f) => [f.name, f.code, f.category, (f.tags || []).join(' '), f.note]
         .join(' ').toLowerCase().includes(q));
     }
 
-    const trashN = db.trashCache.length;
-    let html = '<div class="top explorer-top"><h1>资料库<span class="sub">' + list.length + ' 个项目</span></h1>' +
-      '<div class="actions">' +
-      '<button class="icon-btn" data-act="sync-files" title="刷新">↻</button>' +
-      '<button class="btn primary small" data-act="upload-file">＋ 上传</button></div></div>' +
-      '<div class="explorer-toolbar">' +
-      '<label class="explorer-search"><span>⌕</span><input id="fileSearch" class="text" placeholder="搜索" value="' + esc(fileQuery) + '"></label>' +
-      (trashN ? '<button class="tool-btn" data-act="open-trash">垃圾站 <b>' + trashN + '</b></button>' : '') +
+    let html = '<div class="top"><h1>资料<span class="sub">' + db.filesCache.length + ' 份</span></h1>' +
+      '<button class="btn ghost small" data-act="open-about">关于</button></div>' +
+      '<div class="material-actions"><button class="btn primary" data-act="new-paper">＋ 新建试卷</button>' +
+      '<button class="icon-btn" data-act="sync-files" title="刷新">↻</button></div>';
+
+    if (cats.length) {
+      html += '<div class="cat-bar"><button class="chip ' + (!fileCategory ? 'on' : '') + '" data-act="paper-cat" data-cat="">全部</button>';
+      cats.forEach((c) => {
+        html += '<button class="chip ' + (fileCategory === c ? 'on' : '') + '" data-act="paper-cat" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
+      });
+      html += '</div>';
+    }
+
+    html += '<div class="explorer-toolbar"><label class="explorer-search"><span>⌕</span>' +
+      '<input id="fileSearch" class="text" placeholder="搜索试卷" value="' + esc(fileQuery) + '"></label>' +
+      (db.trashCache.length ? '<button class="tool-btn" data-act="open-trash">垃圾站 <b>' + db.trashCache.length + '</b></button>' : '') +
       '</div>';
 
     if (!list.length) {
-      html += '<div class="explorer-empty"><div>' + (db.filesCache.length ? '没有匹配的文件' : '资料库为空') + '</div>' +
-        (db.filesCache.length ? '' : '<button class="btn primary small" data-act="upload-file">上传文件</button>') + '</div>';
+      const empty = db.filesCache.length ? '没有匹配的试卷' : '还没有资料';
+      html += '<div class="empty"><h2>' + empty + '</h2><p>' +
+        (db.filesCache.length ? '换个关键词或分类试试。' : '新建一份试卷，上传 PDF / Word / 图片，或者直接粘贴文本。') + '</p>' +
+        (db.filesCache.length ? '' : '<button class="btn primary" data-act="new-paper">新建第一份试卷</button>') + '</div>';
       view.innerHTML = html;
       return;
     }
 
-    html += '<div class="explorer-table">' +
-      '<div class="explorer-head"><span>名称</span><span class="col-date">修改日期</span><span class="col-size">大小</span><span></span></div>';
+    html += '<div class="paper-list">';
     list.forEach((f) => {
       const badge = fileBadge(f);
-      const isImg = (f.ext || '') === '.png' || (f.ext || '') === '.jpg' || (f.ext || '') === '.jpeg' || (f.ext || '') === '.webp' || (f.ext || '') === '.gif';
-      const icon = isImg
-        ? '<span class="ftype thumb"><img src="' + esc(fileUrl(f)) + '" loading="lazy" alt=""></span>'
-        : '<span class="ftype ' + badge.cls + '">' + badge.label + '</span>';
-      const sub = [f.code, f.ownerId && currentUser && f.ownerId !== currentUser.id ? '共享' : '', f.marked ? '有批注版' : '', f._pending ? '未上传修改' : ''].filter(Boolean).join(' · ');
-      html += '<div class="file-row" data-act="file-view" data-id="' + f.id + '">' +
-        icon +
-        '<div class="file-primary"><div class="file-name">' + esc(f.name) + '</div>' +
-        '<div class="file-sub">' + esc(sub) + '</div></div>' +
-        '<span class="file-date">' + esc(fmtDate(f.updatedAt)) + '</span>' +
-        '<span class="file-size">' + esc(fmtSize(f.size)) + '</span>' +
-        '<button class="file-more" data-act="file-detail" data-id="' + f.id + '" title="更多">⋯</button></div>';
+      html += '<div class="paper-row" data-act="file-view" data-id="' + esc(f.id) + '">' +
+        '<span class="ftype ' + badge.cls + '">' + badge.label + '</span>' +
+        '<div class="paper-main"><div class="paper-name">' + esc(f.name) + '</div>' +
+        '<div class="paper-sub">' + esc(f.category || '待分类') + ' · ' + esc(fmtDate(f.updatedAt)) + ' · ' + esc(fmtSize(f.size)) + '</div></div>' +
+        '<button class="file-more" data-act="file-detail" data-id="' + esc(f.id) + '" title="更多">⋯</button></div>';
     });
-    html += '</div><div class="explorer-status">共 ' + list.length + ' 个项目</div>';
+    html += '</div><div class="explorer-status">共 ' + list.length + ' 份</div>';
     view.innerHTML = html;
   }
 
@@ -968,7 +1179,8 @@
       openModal('<h3>上传图片</h3>' +
         '<div class="sub">' + images.length + ' 张图片</div>' +
         '<label class="upload-raw"><input type="checkbox" id="rawUpload">' +
-        '<span><b>上传原图</b></span></label>' +
+        '<span><b>上传原图（不压缩）</b></span></label>' +
+        '<div class="hint">默认会把超过 700KB 的图片压到最长边 2000px、约 1.2MB 以内；勾选则保留原图。</div>' +
         '<div class="actions"><button class="btn" data-act="upload-mode-cancel">取消</button>' +
         '<button class="btn primary" data-act="upload-mode-ok">开始上传</button></div>');
     });
@@ -1018,7 +1230,7 @@
     }
   }
 
-  async function uploadFile(file, replaceId, presetCategory, deferSync, rawUpload) {
+  async function uploadFile(file, replaceId, presetCategory, deferSync, rawUpload, presetName) {
     if (!file) return false;
     let f = file;
     let savedMsg = rawUpload ? ' · 原图上传' : '';
@@ -1036,7 +1248,7 @@
     toast('正在上传…');
     try {
       const data = await fileToBase64(f);
-      const body = { name: f.name, data, category: cat, visibility: 'public', rawUpload: !!rawUpload };
+      const body = { name: f.name, displayName: presetName || '', data, category: cat, visibility: 'public', rawUpload: !!rawUpload };
       if (replaceId) {
         body.id = replaceId;
         const old = db.filesCache.find((f) => f.id === replaceId);
@@ -1911,6 +2123,15 @@
       '<div class="actions"><button class="btn" data-act="close-modal">取消</button><button class="btn primary" data-act="save-server">保存</button></div>');
   }
 
+  function openAbout() {
+    openModal('<h3>关于</h3><div class="about-version">QuizBook ' + esc(appVersion()) + '</div>' +
+      '<div class="about-row"><div><b>检查更新</b><span>从 GitHub Releases 拉取最新版本</span></div>' +
+      '<button class="btn small" data-act="check-update">检查</button></div>' +
+      '<div class="about-row"><div><b>GitHub 下载</b><span>xf94666/test</span></div>' +
+      '<button class="btn small" data-act="open-github">打开</button></div>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">关闭</button></div>');
+  }
+
   // ── 更新（GitHub Releases）──────────────────────────────────
   function checkUpdate(quiet) {
     if (!QB.hasNative() || !window.Native.checkUpdate) {
@@ -1947,8 +2168,11 @@
     }
     updateInfo = res;
     if (res.hasUpdate) {
-      toast('发现新版本 ' + res.tag);
-      if (tab === 'me') renderMe();
+      toast('发现新版本 ' + res.tag + '，正在下载…');
+      if (!updateAutoStarted) {
+        updateAutoStarted = true;
+        setTimeout(() => { if (updateInfo && updateInfo.hasUpdate) startUpdateDownload(); }, 600);
+      }
     } else if (!updateQuiet) {
       toast('已是最新版本 ' + (res.current || appVersion()));
     }
@@ -1960,7 +2184,8 @@
     if (p) p.textContent = pct >= 100 ? '下载完成，正在打开安装器…' : '下载中 ' + pct + '%';
   };
   window.__qbUpdateFailed = function () {
-    toast('更新下载失败，可以稍后在「我的」重试');
+    updateAutoStarted = false;
+    toast('更新下载失败，可以到「关于」里重试');
   };
 
   // ── 导入 ─────────────────────────────────────────────────
@@ -2043,6 +2268,7 @@
       pendingBank = null;
       closeModal();
       toast('已入库，可以开始刷了');
+      libraryMode = 'banks';
       showTab('files');
     } catch (e) {
       toast('入库失败：' + e.message);
@@ -2081,6 +2307,45 @@
     }
     if (act === 'sync') { syncBanks(false); return; }
     if (act === 'go-me') { showTab('me'); return; }
+    if (act === 'lib-mode') {
+      libraryMode = b.getAttribute('data-mode') === 'files' ? 'files' : 'banks';
+      fileTrashMode = false;
+      renderFiles();
+      return;
+    }
+    if (act === 'open-records') { recordsOpen = true; tab = 'me'; markTab('me'); render(); return; }
+    if (act === 'close-records') { recordsOpen = false; markTab('me'); renderMe(); return; }
+    if (act === 'wrong-set') {
+      activeWrongSet = b.getAttribute('data-set') || '';
+      renderWrong();
+      return;
+    }
+    if (act === 'new-wrong-set') { openWrongSetModal(); return; }
+    if (act === 'save-wrong-set') {
+      const name = (($('wsName') || {}).value || '').trim();
+      const ids = Array.prototype.map.call(document.querySelectorAll('input[name="wsBank"]:checked'), (el) => el.value);
+      if (!name) { toast('先给错题集起个名字'); return; }
+      if (!ids.length) { toast('至少选一份卷子'); return; }
+      const id = uid();
+      db.wrongSets.push({ id: id, name: name, bankIds: ids, createdAt: new Date().toISOString() });
+      activeWrongSet = id;
+      save();
+      closeModal();
+      renderWrong();
+      toast('错题集已创建');
+      return;
+    }
+    if (act === 'delete-wrong-set') {
+      const set = db.wrongSets.find((s) => s.id === activeWrongSet);
+      if (!set) return;
+      if (!confirm('删除错题集「' + set.name + '」？题目本身不会删除。')) return;
+      db.wrongSets = db.wrongSets.filter((s) => s.id !== set.id);
+      activeWrongSet = '';
+      save();
+      renderWrong();
+      toast('已删除错题集');
+      return;
+    }
     if (act === 'browse') { openBrowse(b.getAttribute('data-bank')); return; }
     if (act === 'browse-exit') { browse = null; render(); return; }
     if (act === 'browse-filter') {
@@ -2131,6 +2396,93 @@
     }
     if (act === 'check-update') { checkUpdate(false); return; }
     if (act === 'download-update') { startUpdateDownload(); return; }
+    if (act === 'open-about') { openAbout(); return; }
+    if (act === 'open-github') {
+      const url = 'https://github.com/xf94666/test/releases/latest';
+      try {
+        if (QB.hasNative() && window.Native.openUrl) Native.openUrl(url);
+        else window.open(url, '_blank');
+      } catch (e) { toast('打开失败：' + e.message); }
+      return;
+    }
+    if (act === 'new-paper') { openNewPaper(); return; }
+    if (act === 'paper-kind') {
+      const kind = b.getAttribute('data-kind') || 'file';
+      Array.prototype.forEach.call(document.querySelectorAll('[data-act="paper-kind"]'), (x) => {
+        x.classList.toggle('on', x === b);
+      });
+      const fileBox = $('paperFileBox');
+      const textBox = $('paperTextBox');
+      if (fileBox) fileBox.classList.toggle('hidden', kind !== 'file');
+      if (textBox) textBox.classList.toggle('hidden', kind !== 'text');
+      return;
+    }
+    if (act === 'paper-cat') {
+      fileCategory = b.getAttribute('data-cat') || '';
+      renderFiles();
+      return;
+    }
+    if (act === 'save-paper') {
+      (async () => {
+        const name = (($('paperName') || {}).value || '').trim();
+        const category = (($('paperCategory') || {}).value || '').trim() || '待分类';
+        const kindBtn = document.querySelector('[data-act="paper-kind"].on');
+        const kind = kindBtn ? kindBtn.getAttribute('data-kind') : 'file';
+        if (!name) { toast('先写试卷名称'); return; }
+        if (kind === 'text') {
+          const text = (($('paperText') || {}).value || '').trim();
+          if (!text) { toast('先粘贴试卷内容'); return; }
+          const base = name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || '试卷';
+          const file = new File([text], base + '.txt', { type: 'text/plain' });
+          await uploadFile(file, null, category, false, false, name);
+        } else {
+          const input = $('paperFile');
+          const file = input && input.files && input.files[0];
+          if (!file) { toast('先选择要上传的文件'); return; }
+          await uploadFile(file, null, category, false, false, name);
+        }
+      })();
+      return;
+    }
+    if (act === 'new-record') { openRecordModal(''); return; }
+    if (act === 'edit-record') { openRecordModal(b.getAttribute('data-id')); return; }
+    if (act === 'record-filter') {
+      recordFilter = b.getAttribute('data-paper') || '';
+      renderRecords();
+      return;
+    }
+    if (act === 'save-record') {
+      const id = b.getAttribute('data-id') || '';
+      const content = (($('recordText') || {}).value || '').trim();
+      const paperId = ($('recordPaper') || {}).value || '';
+      if (!content) { toast('先写点记录内容'); return; }
+      const paper = db.filesCache.find((f) => f.id === paperId);
+      const now = new Date().toISOString();
+      if (id) {
+        const rec = (db.records || []).find((x) => x.id === id);
+        if (rec) Object.assign(rec, { paperId: paperId, paperName: paper ? paper.name : '', content: content, updatedAt: now });
+      } else {
+        db.records.push({
+          id: uid(), paperId: paperId, paperName: paper ? paper.name : '',
+          content: content, createdAt: now, updatedAt: now,
+        });
+      }
+      recordFilter = '';
+      save();
+      closeModal();
+      renderRecords();
+      toast(id ? '记录已更新' : '记录已保存');
+      return;
+    }
+    if (act === 'delete-record') {
+      const id = b.getAttribute('data-id');
+      if (!confirm('删除这条记录？')) return;
+      db.records = (db.records || []).filter((x) => x.id !== id);
+      save();
+      renderRecords();
+      toast('已删除');
+      return;
+    }
     if (act === 'upload-file') {
       replaceFileId = null;
       const input = $('fileAny');
@@ -2147,7 +2499,9 @@
     if (act === 'file-view') {
       const id = b.getAttribute('data-id');
       if (modal && !modal.classList.contains('hidden')) closeModal();
-      openViewer(id);
+      const f = db.filesCache.find((x) => x.id === id);
+      if (f && isTextFile(f)) openTextPaper(f);
+      else openViewer(id);
       return;
     }
     if (act === 'file-detail') { openFileDetail(b.getAttribute('data-id')); return; }

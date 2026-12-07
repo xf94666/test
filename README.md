@@ -1,33 +1,46 @@
-# QuizBook · 安卓刷题 + 自己的题库服务器
+# QuizBook · 资料与记录
 
-自用资料与刷题系统：**只做安卓端**。资料、收藏/错题、我的三个标签；题库和资料放在自己的一台服务器上，不依赖域名和 HTTPS。
+一个只做安卓端的极简本机资料工具：**资料**、**做题记录** 两个页面。试卷和图片放在自己的电脑上，手机通过局域网访问；记录先存在手机本地。
 
-工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.1.1`。
+工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.2.0`。
 
-## 现在已经能做什么
+## 两个页面
 
-- 三个标签：**资料**（默认）、**错题**、**我的**。刷题不再单独占一个 Tab，只在错题里「重练」或浏览题目时用到。
-- 错题与收藏：做错的题自动进错题；浏览整卷时点星标、加知识点标签，也会进这个列表顶部，可按题库分别查看「收藏的」。
-- 题库：服务端保存题库，客户端首次同步后缓存在本机；断网也能做题（答题记录联网后补传）。
-- 刷题：单选点一下即判分；多选选完提交；判断题点“正确/错误”；填空题输入后提交；大题答案默认隐藏，点“查看参考答案”才展开，再按 0.5 分步自评。
-- 浏览整卷：点题库上的「浏览整卷」连续看完整张卷子；可给每道题打星标、加知识点标签、按需展开参考答案；顶部可切换「只看标记」。
-- 资料库：Word / PDF / 图片统一当一个「文件」管，服务器自动发 `F0001` 这样的编号。界面按 Windows 资源管理器的详细信息列表组织：搜索、上传、刷新，列表显示名称 / 修改日期 / 大小，点行进入查看，行尾「⋯」管理文件。
-- 资料关联：文件详情列出同组资料，可直接跳到其他文件，形成按编号串起来的索引。
-- 删除与垃圾站：所有「删除」都是先移入垃圾站，列表里立刻隐藏、原件保留；垃圾站可查看、还原或彻底删除。还原后自动回到资料库。
-- 纵向阅读：PDF 的页从上到下连续排列，上下滑就是翻页，不再左右翻页；页面靠近可视区时才渲染，长 PDF 也不会一次吃掉大量内存。
-- 批注侧栏：PDF / 图片右侧有窄侧栏，点「批注」直接进入画笔并打开面板，面板里有红、蓝、绿、黑、黄五种颜色。再点一次「批注中」收起面板但保持高亮，仍可用当前画笔继续写；第三次点才退出批注。关闭面板上的 ✕ 也只是收起，不退出。批注自动存在本机，可显示/隐藏、撤销、清空本页或全部；在页面外的空白处滑动仍正常滚动，不会落笔。
-- 保存批注：点「保存副本」生成一份 `-批注.pdf` / `-批注.jpg`，原件不动；之后可以从右上「⋯」切换查看原始文件或批注副本。
-- Word 查看：`.docx` 只读排版，正文可长按选中文字，底部浮条可复制或加入旁注；旁注自动存在本机，点「保存旁注」写回文件备注。
-- 外部打开：只有查看器右上「⋯ → 用其他应用打开」才会交给 WPS / 系统阅读器，避免误触。
-- 分类：每道题带 `topic`（卷/章节/题型）和 `tags`，错题按题库归集；连续答对 2 次自动移出错题本。
-- 导入：`.docx` 试卷上传到服务器解析，先在手机上预览题量、题型、警告，再确认入库。
-- 更新：App 内「我的 → 检查更新」查 GitHub Releases 最新 tag，发现新版本就在 App 内下载 APK 并拉起系统安装器；启动时也会静默检查一次。
-- 统计：今日题数/正确率、题库进度、累计正确率、练习天数；答题记录按月写入服务器。
+### 资料
 
-- 账号与群组：第一个账号直接创建；之后用服务器控制台显示的邀请码加入同一个「我的圈子」。每人有独立 token、题库、答题记录和本地缓存；同为群组成员的公开资料可共享，标记为私有的文件只有本人能看。
-- 资料权限：共享文件可以打开和批注，但替换、删除、改属性只允许文件所有者；服务器会二次校验，不是只在前端藏按钮。
+- **新建试卷**：填名称、可选分类，再放内容。
+- 内容支持两种方式：
+  - 上传文件：PDF、Word（`.docx`）、图片、`.txt` / `.md`；
+  - 直接粘贴文本，保存成一份文本试卷。
+- 资料列表显示名称、分类、日期、大小；支持搜索、分类筛选、刷新。
+- 图片上传时自动压缩，原图不会被改动；单文件上限 25MB。
+- 文本试卷点开直接在应用内阅读；PDF / 图片 / Word 仍用原有查看器。
+- 删除先进入垃圾站，可还原或彻底删除。
 
-当前未做：Excel/PDF/Markdown 导入、拍照识题、题库在线编辑、多群组管理。
+### 做题记录
+
+- 新建一条记录时，可以选择关联某份试卷，也可以不关联。
+- 记录内容为纯文本，适合写“错了哪几题、为什么错、下次注意什么”。
+- 支持按试卷筛选、编辑、删除。
+- 记录保存在手机 `localStorage`，不上传服务器；换手机或清数据会丢。
+
+### 关于
+
+- 显示当前版本。
+- **检查更新**：从 GitHub Releases 读取最新版本。
+- 安卓包启动时会自动检查；发现新版本后自动下载 APK，并拉起系统安装器。
+- **GitHub 下载**：直接用系统浏览器打开 `https://github.com/xf94666/test/releases/latest`。
+
+## 目录
+
+```
+server/            Node 单进程：静态页 + /api/v1 + 文件存储
+server/lib/files.js 资料上传、编号、分类、垃圾站
+data/library/      资料原件与 meta.json
+web/               无框架前端：index.html / css / js
+android/           WebView 壳：MainActivity、Manifest、build.ps1、version.txt、dist/quizbook.apk
+docs/              设计文档
+```
 
 ## 跑起来
 
@@ -37,143 +50,42 @@ node server\server.js
 # 浏览器打开 http://127.0.0.1:8730
 ```
 
-数据写在 `data\`，可用环境变量 `QUIZBOOK_DATA` 改到别处。端口默认 `8730`。
+数据写在 `data\`，可用环境变量 `QUIZBOOK_DATA` 改到别处；端口默认 `8730`。
 
-第一次打开会要求创建账号，第一个账号无需邀请。之后的人加入「我的圈子」需要邀请码：服务端启动日志会打印，或看 `data\invite.txt`；也可用 `QUIZBOOK_INVITE` 固定。账号、token 密钥和邀请码都是很小的本地文件，不占多少内存。
+第一次打开会要求创建账号，第一个账号无需邀请。之后加入同一个圈子需要邀请码：服务端启动日志会打印，或看 `data\invite.txt`；也可用 `QUIZBOOK_INVITE` 固定。
 
-## 平板 / 手机测试
+## 安卓打包
 
-默认服务器地址写在 `android\server.txt`，打包时会作为 `assets/server.txt` 放进 APK，第一次安装就按它连接，不需要手动输入。当前写的是 `http://192.168.31.239:8730`；电脑 IP 变了就改这个文件再打包，或在登录页/「我的 → 修改」里换地址。
-
-如果临时用 USB 调试，也可以把手机的 8730 反向映射到电脑：
+默认服务器地址写在 `android\server.txt`，打包时作为 `assets/server.txt` 放进 APK。当前是 `http://192.168.31.239:8730`；电脑 IP 变了就改这个文件再打包，或在登录页修改服务器地址。
 
 ```powershell
-adb reverse tcp:8730 tcp:8730
-adb install -r android\dist\quizbook.apk
-adb shell am start -n com.quizbook.local/.MainActivity
-```
-
-重新打包：
-
-```powershell
+$env:JAVA_HOME='D:\Download\jdk\jdk17'
+$env:ANDROID_HOME='D:\Code\Develop\AndroidSdk'
+android\build.ps1
+# 或构建后直接安装
 android\build.ps1 -Install -Serial 6b12428
 ```
 
-## 导入一份试卷
+产物：`android\dist\quizbook.apk`。
 
-App 内：「我的 → 选择 Word 文件 → 确认入库」。解析规则按试卷常见结构：
+## 更新
 
-- 卷：`第X卷` / `A 卷`；大题：`一、单项选择题`、`二、填空题`、`三、判断题`、`四、简答题`…
-- 答案区：`A 卷参考答案与评分要点`，按大题序号归并；选择题读答案行后的连续字母，判断题读“正确/错误/√/×”，填空与大题读 `【1】`、`【第 1 题】`、`【（1）】` 块。
+App 读 `https://api.github.com/repos/xf94666/test/releases/latest`，取 tag 作为版本号，下载 release 里的 `.apk`。发版时：
 
-先干跑看解析结果：
+1. 修改 `android\version.txt`（例如 `0.2.1`）；
+2. 构建 APK；
+3. 在 GitHub 建一个 release，tag 用 `v0.2.1`，上传 APK 作为 asset。
 
-```powershell
-node tools\import.js "D:\School\3-1\复习资料\数据库系统概论期末模拟试卷（A、B、C 卷）与参考答案.docx"
-```
+没有 release 或没有 `.apk` asset 时，检查更新只会提示“还没有发布版本”。
 
-实测该文件：110 题（单选 30 / 填空 26 / 判断 15 / 大题 39），25 个知识点，1 条重复警告。
+## 分支
 
-## 资料库：Word / PDF / 照片
-
-App 底部「资料」就是最简单的文件查看系统：
-
-- 上传：右上角「＋」选 Word、PDF 或相册照片；可一次多选，多个文件只填一次分类，服务器逐个保存并分配编号 `F0001`、`F0002`…，完成后列表自动刷新。
-- 上传压缩：选完图片会弹出「上传设置」，「上传原图」默认不勾选；不勾选就自动压缩，勾选后原样上传。压缩规则：超过 700 KB 的照片/截图最长边缩到 2000 px、转 JPEG，质量 0.85 起最低 0.62、目标不超过 1.2 MB；压完不比原图小就保留原图，成功提示会显示「已压缩 X → Y」或「原图上传」。PDF 和 Word 本身已是压缩格式，不重编码。
-- 打开方式：点文件卡直接进入查看器；卡片右侧「⋯」才打开文件信息、替换和删除。
-- 搜索：按文件名、编号、分类、知识点即时过滤；分类可以用预置的，也可以自己输入。
-- 刷新：资料页右上角「刷新」重新拉取服务器列表，适合在电脑上改过文件后同步。
-- 内置查看：PDF 页面纵向连续排列，上下滑就是翻页；图片按原尺寸上下滚动；不需要装 WPS。
-- 阅读模式：默认不接管触摸，页面只滚动；点右侧「批注」打开小侧栏，再选画笔、高亮、文字、橡皮才开始写，避免误画。
-- 标注：标注按页保存在本机 `localStorage`，关掉再打开还在；侧栏可以显示/隐藏批注、撤销、清空本页或全部。
-- 保存副本：点「保存副本」逐页生成带笔迹的 PDF（图片生成 JPG），作为同一编号下的「批注版」，列表显示「有批注版」；原件完全不动。
-- 查看批注版：右上「⋯」可切换原始文件 / 批注副本，批注副本只读，不能继续写入。
-- Word：点文件卡直接打开只读排版；长按正文选中文字，底部浮条可复制或加入旁注；「保存旁注」写回文件备注。正文编辑仍用外部应用修改后「替换文件」。
-- 本地修改：详情里的文件名、分类、备注改了只存在本机（列表显示「未上传修改」），点「上传修改」才写回服务器。
-- 替换内容：在别的应用里改完 Word/PDF，回到 App 点「替换文件」重新上传，服务器保留同一个编号和分类，版本 `v2`。
-- 同分类索引：详情页会列出同分类的其他资料，点一下直接打开，不用退回列表再找。
-- 移入垃圾站：详情页点「移入垃圾站」，文件从资料列表消失但原件保留；点资料页「垃圾站 N」进入，可还原或彻底删除。
-- 外部打开：只有查看器右上「⋯ → 用其他应用打开」才把文件交给 WPS / 系统阅读器，正常点卡片不会跳出去。
-- 权限：每个文件有 `ownerId` 和 `visibility`（默认 `public`），列表只返回公开文件或自己的文件；还没有登录系统。
-
-**为什么不做内置 Word/PDF 正文编辑**：浏览器内核里改 docx 会丢排版，改 PDF 正文等于重排整页。现在把「查看 + 标注」放进 App，把「改正文」留在 WPS；标注生成的是扁平化副本，原件始终保留，所以改错了可以重来。
-
-原件位置：`data/library/<file_id>/original.<ext>`，元信息同目录 `meta.json`。
-
-## 目录
-
-```
-server/            Node 单进程：静态页 + /api/v1 + docx 切题 + 文件存储
-server/lib/files.js 资料库：上传、编号、搜索、分类、替换
-data/library/      资料原件与 meta.json
-web/               无框架前端：index.html / css / js（net.js 走 Native.api 或同源 fetch）
-android/           WebView 壳：MainActivity、Manifest、build.ps1、version.txt、dist/quizbook.apk
-tools/import.js    CLI 试解析 docx
-docs/              设计文档与分支规范
-```
-
-## API（`/api/v1`）
-
-除 `/auth/status`、`/auth/register`、`/auth/login` 外，所有 `/api/v1` 请求都要带 `Authorization: Bearer <token>`；文件流也认 `?token=`，方便图片和 PDF 直接加载。
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/auth/status` | 是否还没创建账号、群组名（无需 token） |
-| POST | `/auth/register` | `{name, pin, invite}` → `{token, user}` |
-| POST | `/auth/login` | `{name, pin}` → `{token, user}` |
-| GET | `/auth/me` | 当前账号 |
-| GET | `/meta` | 名称、apiVersion、版本、current user |
-| GET | `/banks` | 题库列表（不含题目） |
-| GET | `/banks/:id` | 单个题库（含题目） |
-| POST | `/import/docx` | `{name, data(base64)}` → 解析预览，不入库 |
-| POST | `/banks` | `{bank}` → 入库/覆盖，版本 +1 |
-| POST | `/attempts` | `{attempts}` → 追加答题记录 |
-| GET | `/stats?userId=` | 汇总统计 |
-| GET | `/files?q=&category=&trash=1` | 资料库列表；默认不含垃圾站，`trash=1` 只看垃圾站，返回 `trashCount` |
-| POST | `/files` | `{name,data(base64),category,tags,note,id?,rawUpload?}` → 上传或替换，自动编号；`rawUpload:true` 表示原图未压缩 |
-| GET | `/files/:id` | 单个文件元信息 |
-| PATCH | `/files/:id` | 改 `name/category/tags/note/visibility` |
-| DELETE | `/files/:id` | 移入垃圾站（软删除，原件保留） |
-| POST | `/files/:id/restore` | 从垃圾站还原 |
-| DELETE | `/files/:id/purge` | 彻底删除垃圾站文件及原件 |
-| GET | `/files/:id/raw` | 下载/预览原件 |
-| POST | `/files/:id/marks` | `{data(base64),name,ext,note}` → 保存批注副本，原件不动，版本 +1 |
-| GET | `/files/:id/marked` | 下载批注副本 |
-
-题库 schema `qbank/1`；题型 `single|multiple|judge|fill|essay`；大题保留 `answer[0]` 作为参考答案，由 UI 控制隐藏。
-
-## 分支与版本
-
-`main` 只接 release/hotfix 并打 tag；`develop` 集成；功能在 `feature/<模块>-<短描述>`；发布用 `release/x.y.z`。版本号三位（`0.0.1`），默认末位 +1，`versionCode = 主*10000 + 次*100 + 修`。详见 [开发与分支规范](docs/开发与分支规范.md)。
-
-发布走 GitHub，不在本地直接 merge：
-
-1. `feature/*` 推送到 GitHub，开 PR 合进 `develop`。
-2. 从 `develop` 切 `release/0.0.x`，改 `android/version.txt` 并构建 `android\dist\quizbook.apk`。
-3. 推 `release/0.0.x`，开 PR 合进 `main`；合并后在 `main` 的合并提交上打 `v0.0.x` tag。
-4. 用这个 tag 建 GitHub Release，上传 `quizbook-0.0.x.apk` 作为 asset。App 的「检查更新」读的就是 `releases/latest`。
-5. 再开一个 `main → develop` 的 PR，把发布提交回合到开发分支。
-
-```powershell
-git push -u origin main develop
-git push -u origin feature/xxx
-# 在 GitHub 上开 PR 并合并；合并后：
-git fetch origin
-git tag v0.0.2 origin/main
-git push origin v0.0.2
-```
+当前只使用 `main` 单分支开发：本地修改、测试通过后直接提交到 `main`，不再维护 `develop` / `feature/*` / `release/*`。需要留档时用 tag，例如 `v0.2.0`。
 
 ## 已知限制
 
-- 只解析 `.docx`，旧版 `.doc`、扫描版 PDF 不行。
-- 上传压缩只处理图片；PDF/Word 不压缩。超过 25 MB 的单个文件仍会被拒。
-- 批注版 PDF 是逐页图片拼成的，能看能打印，但没有文字层、不能搜索、体积会变大（42 页试卷约 5 MB，上传需几十秒）。
-- 图片标注按原图分辨率生成 JPG；超大照片或几十页 PDF 的导出会占用较多内存，暂未做页数限制。
-- 批注版只读，不能在批注版上继续加新标注；要继续改就在原文件上重新标、再上传覆盖。
-- 切题依赖标题和答案区格式；格式差异大的资料会进警告列表，需要人工改文档或后续加编辑器。
-- 单用户固定 `u1`，没有登录和鉴权；不要把端口直接暴露到公网，远程用 Tailscale/WireGuard。
-- 平板是 HyperOS/MIUI 时，`adb install` 可能被“USB 安装/身份验证”拦住，需要在平板上手动确认一次。
-
-
-
-
+- 资料存在电脑的 `data/library/`，手机需要和电脑在同一局域网，或能访问 `server.txt` 里的地址。
+- 记录只在本机，不跨设备同步。
+- 上传压缩只处理图片；PDF / Word 不重新编码。
+- `.doc` 旧格式不支持，请先另存为 `.docx` 或 PDF。
+- 自动更新依赖 GitHub Releases；国内网络打不开 GitHub 时需要自备网络条件。

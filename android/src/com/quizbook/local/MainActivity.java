@@ -59,10 +59,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 21) {
-            getWindow().setStatusBarColor(Color.parseColor("#F4F6F4"));
-            getWindow().setNavigationBarColor(Color.parseColor("#FFFFFF"));
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            getWindow().setStatusBarColor(Color.parseColor("#0B1118"));
+            getWindow().setNavigationBarColor(Color.parseColor("#0E161F"));
+            getWindow().getDecorView().setSystemUiVisibility(0);
         }
         buildUi();
         loadApp();
@@ -70,10 +69,10 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#F6F5F1"));
+        root.setBackgroundColor(Color.parseColor("#0B1118"));
 
         web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#F6F5F1"));
+        web.setBackgroundColor(Color.parseColor("#0B1118"));
         root.addView(web, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -83,9 +82,9 @@ public class MainActivity extends Activity {
         ProgressBar bar = new ProgressBar(this);
         box.addView(bar);
         TextView tv = new TextView(this);
-        tv.setText("刷题本");
+        tv.setText("资料与记录");
         tv.setTextSize(15);
-        tv.setTextColor(Color.parseColor("#6B7A70"));
+        tv.setTextColor(Color.parseColor("#8D9EB0"));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(14);
@@ -316,6 +315,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openDoc(String url, String name) {
             downloadAndOpen(url, name);
+        }
+
+        @JavascriptInterface
+        public void openUrl(String url) {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Exception e) {
+                Toast.makeText(MainActivity.this, "打不开链接", Toast.LENGTH_SHORT).show();
+            }
         }
 
         @JavascriptInterface

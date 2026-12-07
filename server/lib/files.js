@@ -115,6 +115,7 @@ export function readRaw(dataDir, id) {
 
 export function saveUpload(dataDir, body = {}) {
   const name = String(body.name || '未命名').replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 120);
+  const displayName = String(body.displayName || name).replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 120);
   const ext = (path.extname(name) || '').toLowerCase();
   if (!EXT_MIME[ext]) throw new Error('不支持的格式：' + (ext || '无扩展名'));
   const buf = Buffer.from(String(body.data || '').replace(/^data:.*?;base64,/, ''), 'base64');
@@ -140,7 +141,7 @@ export function saveUpload(dataDir, body = {}) {
     id,
     no: old && old.no ? old.no : nextNo(dataDir),
     code: '',
-    name,
+    name: displayName,
     ext,
     mime: EXT_MIME[ext],
     size: buf.length,
