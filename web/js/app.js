@@ -941,9 +941,9 @@
 
   function appVersion() {
     try {
-      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.2';
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.3';
     } catch (e) {}
-    return '0.2.2';
+    return '0.2.3';
   }
 
   function renderMe() {
@@ -2343,7 +2343,7 @@
 
   function openInstallPermissionModal() {
     openModal('<h3>先允许安装更新</h3>' +
-      '<div class="confirm-text">Android 需要你允许「资料与记录」安装未知应用，才能装上从 GitHub 下载的新版本。</div>' +
+      '<div class="confirm-text">Android 需要你允许「资料与记录」安装未知应用，才能装上从 GitHub 下载的新版本。小米/红米如果提示“未查询到 ICP 备案”，点“继续安装”即可。</div>' +
       '<div class="actions"><button class="btn" data-act="close-modal">以后再说</button>' +
       '<button class="btn primary" data-act="open-install-permission">去系统设置开启</button></div>');
   }
@@ -2408,7 +2408,8 @@
     refreshUpdateUI();
     openModal('<h3>正在下载更新</h3><div class="sub">' + esc(updateInfo.tag) + '</div>' +
       '<div class="bar" style="margin:16px 0"><i id="upBar" style="width:0%"></i></div>' +
-      '<div class="hint" id="upPct">0%</div>');
+      '<div class="hint" id="upPct">0%</div>' +
+      '<div class="hint">下载完会打开系统安装器；小米/红米提示“未查询到 ICP 备案”时点“继续安装”。</div>');
     try { Native.downloadUpdate(updateInfo.url, updateInfo.tag); } catch (e) {
       updateInfo.downloading = false;
       updateInfo.error = e.message || '下载失败';
@@ -2785,13 +2786,14 @@
       const category = (($('recordCategory') || {}).value || '').trim();
       if (!content) { toast('先写点记录内容'); return; }
       const paper = db.filesCache.find((f) => f.id === paperId);
+      const paperName = paper ? paper.name : typedName;
       const now = new Date().toISOString();
       if (id) {
         const rec = (db.records || []).find((x) => x.id === id);
-        if (rec) Object.assign(rec, { paperId: paperId, paperName: paper ? paper.name : '', category: category, content: content, updatedAt: now });
+        if (rec) Object.assign(rec, { paperId: paperId, paperName: paperName, category: category, content: content, updatedAt: now });
       } else {
         db.records.push({
-          id: uid(), paperId: paperId, paperName: paper ? paper.name : '', category: category,
+          id: uid(), paperId: paperId, paperName: paperName, category: category,
           content: content, createdAt: now, updatedAt: now,
         });
       }
