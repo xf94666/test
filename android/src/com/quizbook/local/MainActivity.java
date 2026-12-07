@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -59,12 +60,21 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 21) {
-            getWindow().setStatusBarColor(Color.parseColor("#0B1118"));
-            getWindow().setNavigationBarColor(Color.parseColor("#0E161F"));
-            getWindow().getDecorView().setSystemUiVisibility(0);
+            applyChrome(false);
         }
         buildUi();
         loadApp();
+    }
+
+    /** 默认浅色；网页切深色时同步系统栏，避免白底配黑状态栏。 */
+    private void applyChrome(boolean dark) {
+        if (Build.VERSION.SDK_INT < 21) return;
+        getWindow().setStatusBarColor(Color.parseColor(dark ? "#0B1118" : "#F3F6FA"));
+        getWindow().setNavigationBarColor(Color.parseColor(dark ? "#0E161F" : "#FFFFFF"));
+        int flags = 0;
+        if (!dark && Build.VERSION.SDK_INT >= 23) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (!dark && Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        getWindow().getDecorView().setSystemUiVisibility(flags);
     }
 
     private void buildUi() {
@@ -245,6 +255,13 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (updater != null) updater.clearNotice();
+        if (web != null) {
+            web.post(new Runnable() {
+                @Override public void run() {
+                    web.evaluateJavascript("window.__qbResume && window.__qbResume()", null);
+                }
+            });
+        }
     }
 
     @Override
@@ -285,6 +302,47 @@ public class MainActivity extends Activity {
         public void ready() {
             ui.post(new Runnable() {
                 @Override public void run() { hideMask(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void setTheme(final String theme) {
+            ui.post(new Runnable() {
+                @Override public void run() { applyChrome("dark".equals(theme)); }
+            });
+        }
+
+        /** Android 8+ 需要单独允许“安装未知应用”，否则更新包打不开安装器。 */
+        @JavascriptInterface
+        public boolean canInstall() {
+            try {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    return getPackageManager().canRequestPackageInstalls();
+                }
+            } catch (Exception e) {
+                return false;
+            }
+            return true;
+        }
+
+        @JavascriptInterface
+        public void openInstallSettings() {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent i;
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName()));
+                        } else {
+                            i = new Intent(Settings.ACTION_SECURITY_SETTINGS);
+                        }
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "打不开安装权限设置，请到系统设置里允许安装未知应用", Toast.LENGTH_LONG).show();
+                    }
+                }
             });
         }
 

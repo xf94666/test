@@ -30,10 +30,41 @@
   let recordsOpen = false;
   let activeWrongSet = '';
   let recordFilter = '';
+  let recordQuery = '';
   let updateAutoStarted = false;
   let replaceFileId = null;
   let uploadModeResolve = null;  // 图片上传前“压缩 / 原图”选择
   let viewer = null;        // 内置查看器状态
+  let pendingUpdateAfterPermission = false;
+  const THEME_KEY = 'qb.theme.v1';
+  const AUTO_UPDATE_KEY = 'qb.autoUpdate.v1';
+
+  // ── 主题：默认浅色，可切深色 ──────────────────────────────
+  function currentTheme() {
+    try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch (e) { return 'light'; }
+  }
+
+  function applyTheme(theme, persist) {
+    const dark = theme === 'dark';
+    document.body.classList.toggle('theme-dark', dark);
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    try {
+      if (persist) localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
+    } catch (e) {}
+    try {
+      if (QB.hasNative() && window.Native.setTheme) Native.setTheme(dark ? 'dark' : 'light');
+    } catch (e) {}
+  }
+
+  function autoUpdateEnabled() {
+    try { return localStorage.getItem(AUTO_UPDATE_KEY) !== '0'; } catch (e) { return true; }
+  }
+
+  function setAutoUpdate(on) {
+    try { localStorage.setItem(AUTO_UPDATE_KEY, on ? '1' : '0'); } catch (e) {}
+  }
+
+  applyTheme(currentTheme(), false);
 
   // ── 基础工具 ─────────────────────────────────────────────
   function esc(s) {
@@ -360,6 +391,7 @@
 
   function render() {
     if (tab === 'records') renderRecords();
+    else if (tab === 'me') renderMe();
     else renderFiles();
   }
 
@@ -909,37 +941,59 @@
 
   function appVersion() {
     try {
-      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.1';
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.2';
     } catch (e) {}
-    return '0.2.1';
+    return '0.2.2';
   }
 
   function renderMe() {
-    const name = currentUser ? currentUser.name : '未登录';
-    const group = currentUser ? currentUser.groupName : '我的圈子';
+    const theme = currentTheme();
+    const auto = autoUpdateEnabled();
+    const version = appVersion();
+    const showUpdate = !!(updateInfo && updateInfo.hasUpdate);
+    const installOk = canInstallUpdates();
+    const nativeApp = QB.hasNative();
     let html = '<div class="top"><h1>我的</h1></div>' +
-      '<div class="me-card"><span class="me-avatar">' + esc(initials(name)) + '</span>' +
-      '<div class="me-id"><b>' + esc(name) + '</b><span>' + esc(group) + '</span></div>' +
-      (currentUser ? '<button class="text-btn" data-act="logout">退出</button>' : '') + '</div>' +
+      '<div class="me-card"><span class="me-avatar">本</span>' +
+      '<div class="me-id"><b>本机</b><span>资料与记录只保存在这台手机</span></div></div>' +
       '<div class="settings-group">' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">做题记录</div>' +
-      '<div class="setting-value">今日 ' + todayAttempts().length + ' 题 · 累计 ' + db.attempts.length + ' 题</div></div>' +
-      '<button class="btn small" data-act="open-records">查看</button></div>' +
-      '</div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">外观</div>' +
+      '<div class="setting-value">默认浅色，可切换深色</div></div>' +
+      '<div class="seg theme-seg">' +
+      '<button data-act="set-theme" data-theme="light" class="' + (theme === 'light' ? 'on' : '') + '">浅色</button>' +
+      '<button data-act="set-theme" data-theme="dark" class="' + (theme === 'dark' ? 'on' : '') + '">深色</button>' +
+      '</div></div></div>' +
       '<div class="settings-group">' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">服务器</div>' +
-      '<div class="setting-value">' + esc(serverLabel()) + '</div></div>' +
-      '<button class="btn small" data-act="edit-server">修改</button></div>' +
       '<div class="setting-row"><div class="setting-main"><div class="setting-title">版本</div>' +
-      '<div class="setting-value">' + esc(appVersion()) +
-      (updateInfo && updateInfo.hasUpdate ? ' · 可更新 ' + esc(updateInfo.tag) : '') + '</div></div>' +
-      '<button class="btn small" data-act="check-update">检查更新</button></div>' +
+      '<div class="setting-value">QuizBook v' + esc(version) + '</div></div>' +
+      '<button class="btn primary small" data-act="check-update">检查更新</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">更新状态</div>' +
+      '<div class="setting-value" id="updateStatus">' + esc(updateStatusText()) + '</div></div>' +
+      '<button class="btn primary small' + (showUpdate ? '' : ' hidden') + '" id="updateNow" data-act="download-update">立即更新</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">自动检查更新</div>' +
+      '<div class="setting-value">启动时检查 GitHub Releases</div></div>' +
+      '<button class="btn small" data-act="toggle-auto-update">' + (auto ? '已开启' : '已关闭') + '</button></div>' +
+      (nativeApp ? '<div class="setting-row"><div class="setting-main"><div class="setting-title">安装更新权限</div>' +
+      '<div class="setting-value">' + (installOk ? '已允许，可直接下载安装' : '未允许，更新包无法安装') + '</div></div>' +
+      '<button class="btn small" data-act="open-install-permission">' + (installOk ? '查看' : '去开启') + '</button></div>' : '') +
       '</div>' +
       '<div class="settings-group">' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">导入题库</div></div>' +
-      '<button class="btn primary small" data-act="pick-docx">选择 Word</button></div>' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">本地数据</div></div>' +
-      '<button class="btn danger small" data-act="clear">清空</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">资料</div>' +
+      '<div class="setting-value">' + db.filesCache.length + ' 份试卷，全部在本机</div></div>' +
+      '<button class="btn small" data-act="go-files">查看</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">做题记录</div>' +
+      '<div class="setting-value">' + (db.records || []).length + ' 条记录</div></div>' +
+      '<button class="btn small" data-act="go-records">查看</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">数据存储</div>' +
+      '<div class="setting-value">手机本机存储，不上传服务器</div></div></div>' +
+      '</div>' +
+      '<div class="settings-group">' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">备份与恢复</div>' +
+      '<div class="setting-value">预留功能，后续版本加入</div></div>' +
+      '<button class="btn small" disabled>预留</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">关于</div>' +
+      '<div class="setting-value">版本信息与 GitHub 下载</div></div>' +
+      '<button class="btn small" data-act="open-about">打开</button></div>' +
       '</div>';
     view.innerHTML = html;
   }
@@ -950,14 +1004,58 @@
     return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
 
+  function recordCategories(includeEmpty) {
+    const out = [];
+    (db.records || []).forEach((r) => {
+      const c = String(r.category || '').trim();
+      if (c && out.indexOf(c) < 0) out.push(c);
+    });
+    if (includeEmpty && (db.records || []).some((r) => !String(r.category || '').trim()) && out.indexOf('未分类') < 0) out.push('未分类');
+    return out;
+  }
+
+  function paperPickerItems(query) {
+    const q = String(query || '').trim().toLowerCase();
+    return db.filesCache.filter((f) => {
+      if (!q) return true;
+      return [f.name, f.category, f.code].join(' ').toLowerCase().includes(q);
+    }).slice(0, 40);
+  }
+
+  function renderRecordPaperResults(query) {
+    const box = $('recordPaperResults');
+    if (!box) return;
+    const list = paperPickerItems(query);
+    box.innerHTML = list.length ? list.map((f) =>
+      '<button type="button" class="combo-item" data-act="pick-record-paper" data-id="' + esc(f.id) +
+      '" data-name="' + esc(f.name) + '" data-cat="' + esc(f.category || '') + '">' +
+      '<b>' + esc(f.name) + '</b><span>' + esc(f.category || '待分类') + ' · ' + esc(extLabel(f)) + '</span></button>'
+    ).join('') : '<div class="combo-empty">没有找到试卷，可以只写分类</div>';
+    box.classList.remove('hidden');
+  }
+
   function openRecordModal(id) {
     const rec = id ? (db.records || []).find((x) => x.id === id) : null;
-    const options = '<option value="">不关联试卷</option>' +
-      db.filesCache.map((f) => '<option value="' + esc(f.id) + '"' +
-        (rec && rec.paperId === f.id ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('');
+    const selected = rec && rec.paperId ? db.filesCache.find((f) => f.id === rec.paperId) : null;
+    const paperName = selected ? selected.name : (rec ? rec.paperName || '' : '');
+    const catOptions = [];
+    db.filesCache.forEach((f) => {
+      const c = String(f.category || '').trim();
+      if (c && c !== '待分类' && catOptions.indexOf(c) < 0) catOptions.push(c);
+    });
+    recordCategories(false).forEach((c) => { if (catOptions.indexOf(c) < 0) catOptions.push(c); });
+    const catList = catOptions.map((c) => '<option value="' + esc(c) + '"></option>').join('');
     openModal('<h3>' + (rec ? '编辑记录' : '新建记录') + '</h3>' +
-      '<div class="field"><label>关联试卷</label><select id="recordPaper" class="text">' + options + '</select></div>' +
-      '<div class="field"><label>记录内容</label><textarea id="recordText" class="text" rows="10" placeholder="写下这次做题的情况、错的地方、下次要注意什么…">' +
+      '<div class="field"><label>关联试卷（可选）</label>' +
+      '<div class="combo"><input id="recordPaperSearch" class="text" autocomplete="off" placeholder="输入试卷名称查找，不关联可以留空" value="' + esc(paperName) + '">' +
+      '<button type="button" class="combo-clear" data-act="clear-record-paper" title="清空">×</button>' +
+      '<div class="combo-list hidden" id="recordPaperResults"></div></div>' +
+      '<input type="hidden" id="recordPaper" value="' + esc(rec && rec.paperId ? rec.paperId : '') + '" data-name="' + esc(paperName) + '">' +
+      '<div class="hint">输入关键字可筛选试卷；也可以只填分类，不关联试卷。</div></div>' +
+      '<div class="field"><label>分类（可选）</label>' +
+      '<input id="recordCategory" class="text" list="recordCategoryList" autocomplete="off" placeholder="例如：错题复习、章节测试" value="' + esc(rec ? rec.category || '' : '') + '">' +
+      '<datalist id="recordCategoryList">' + catList + '</datalist></div>' +
+      '<div class="field"><label>记录内容</label><textarea id="recordText" class="text" rows="9" placeholder="写下这次做题的情况、错的地方、下次要注意什么…">' +
       esc(rec ? rec.content : '') + '</textarea></div>' +
       '<div class="actions"><button class="btn" data-act="close-modal">取消</button>' +
       '<button class="btn primary" data-act="save-record" data-id="' + (rec ? esc(rec.id) : '') + '">保存</button></div>');
@@ -967,39 +1065,45 @@
   function renderRecords() {
     const all = (db.records || []).slice().sort((a, b) =>
       String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
-    const seen = {};
-    if (recordFilter && !all.some((r) => (r.paperId || '') === recordFilter)) recordFilter = '';
-    const list = recordFilter ? all.filter((r) => (r.paperId || '') === recordFilter) : all;
+    const cats = recordCategories(true);
+    if (recordFilter && cats.indexOf(recordFilter) < 0) recordFilter = '';
+    const q = recordQuery.trim().toLowerCase();
+    let list = all;
+    if (recordFilter) list = list.filter((r) => (String(r.category || '').trim() || '未分类') === recordFilter);
+    if (q) {
+      list = list.filter((r) => [r.content, r.paperName, r.category].join(' ').toLowerCase().includes(q));
+    }
 
     let html = '<div class="top"><h1>做题记录<span class="sub">' + all.length + ' 条</span></h1>' +
-      '<button class="btn primary small" data-act="new-record">＋ 新建</button></div>';
+      '<button class="btn primary small" data-act="new-record">＋ 新建</button></div>' +
+      '<div class="record-tools"><label class="explorer-search"><span>⌕</span>' +
+      '<input id="recordSearch" class="text" placeholder="搜索记录、试卷或分类" value="' + esc(recordQuery) + '"></label></div>';
 
     if (all.length) {
-      const papers = [];
-      all.forEach((r) => {
-        const key = r.paperId || '';
-        if (!seen[key]) { seen[key] = true; papers.push({ id: key, name: r.paperName || '未关联试卷' }); }
-      });
       html += '<div class="cat-bar"><button class="chip ' + (!recordFilter ? 'on' : '') +
-        '" data-act="record-filter" data-paper="">全部</button>';
-      papers.forEach((p) => {
-        html += '<button class="chip ' + (recordFilter === p.id ? 'on' : '') + '" data-act="record-filter" data-paper="' +
-          esc(p.id) + '">' + esc(p.name) + '</button>';
+        '" data-act="record-filter" data-cat="">全部</button>';
+      cats.forEach((c) => {
+        html += '<button class="chip ' + (recordFilter === c ? 'on' : '') + '" data-act="record-filter" data-cat="' +
+          esc(c) + '">' + esc(c) + '</button>';
       });
       html += '</div>';
     }
 
     if (!list.length) {
-      html += '<div class="empty"><h2>' + (all.length ? '这个筛选下没有记录' : '还没有做题记录') + '</h2>' +
-        '<p>' + (all.length ? '换一个试卷筛选试试。' : '可以关联一份资料，也可以直接写一条记录。') + '</p>' +
+      const empty = all.length ? (q || recordFilter ? '没有匹配的记录' : '这个分类下没有记录') : '还没有做题记录';
+      html += '<div class="empty"><h2>' + empty + '</h2>' +
+        '<p>' + (all.length ? '换个关键词或分类试试。' : '可以关联一份试卷，也可以只写分类和内容。') + '</p>' +
         '<button class="btn primary" data-act="new-record">写第一条记录</button></div>';
       view.innerHTML = html;
       return;
     }
 
     list.forEach((r) => {
+      const cat = String(r.category || '').trim();
+      const headLabel = r.paperName || (cat ? '仅分类' : '未关联试卷');
       html += '<div class="record-card">' +
-        '<div class="record-card-head"><span class="record-paper">' + esc(r.paperName || '未关联试卷') + '</span>' +
+        '<div class="record-card-head"><span class="record-paper">' + esc(headLabel) + '</span>' +
+        (cat ? '<span class="record-cat">' + esc(cat) + '</span>' : '') +
         '<span class="record-date">' + esc(fmtRecordTime(r.updatedAt || r.createdAt)) + '</span></div>' +
         '<div class="record-body">' + esc(r.content || '').replace(/\n/g, '<br>') + '</div>' +
         '<div class="record-actions"><button class="btn ghost small" data-act="edit-record" data-id="' + esc(r.id) + '">编辑</button>' +
@@ -1117,8 +1221,7 @@
         .join(' ').toLowerCase().includes(q));
     }
 
-    let html = '<div class="top"><h1>资料<span class="sub">' + db.filesCache.length + ' 份</span></h1>' +
-      '<button class="btn ghost small" data-act="open-about">关于</button></div>' +
+    let html = '<div class="top"><h1>资料<span class="sub">' + db.filesCache.length + ' 份</span></h1></div>' +
       '<div class="material-actions"><button class="btn primary" data-act="new-paper">＋ 新建试卷</button>' +
       '<button class="icon-btn" data-act="sync-files" title="刷新">↻</button></div>';
 
@@ -2231,14 +2334,55 @@
   }
 
   // ── 更新（GitHub Releases）──────────────────────────────────
+  function canInstallUpdates() {
+    try {
+      if (QB.hasNative() && window.Native.canInstall) return !!Native.canInstall();
+    } catch (e) {}
+    return true;
+  }
+
+  function openInstallPermissionModal() {
+    openModal('<h3>先允许安装更新</h3>' +
+      '<div class="confirm-text">Android 需要你允许「资料与记录」安装未知应用，才能装上从 GitHub 下载的新版本。</div>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">以后再说</button>' +
+      '<button class="btn primary" data-act="open-install-permission">去系统设置开启</button></div>');
+  }
+
+  function updateStatusText() {
+    if (!updateInfo) return '启动时自动检查，也可以现在手动检查';
+    if (updateInfo.downloading) return '正在下载 v' + String(updateInfo.tag || '').replace(/^v/i, '') + '…';
+    if (updateInfo.error) {
+      return (updateInfo.hasUpdate ? '下载失败，可重试：' : '检查失败：') + updateInfo.error;
+    }
+    if (updateInfo.hasUpdate) {
+      return canInstallUpdates() ? '发现新版本 ' + updateInfo.tag + '，点击立即更新' : '发现新版本 ' + updateInfo.tag + '，请先允许安装更新';
+    }
+    return '已是最新版本 v' + (updateInfo.current || appVersion());
+  }
+
+  function refreshUpdateUI() {
+    const el = $('updateStatus');
+    if (el) el.textContent = updateStatusText();
+    const btn = $('updateNow');
+    if (btn) btn.classList.toggle('hidden', !(updateInfo && updateInfo.hasUpdate) || !!updateInfo.downloading);
+  }
+
   function checkUpdate(quiet) {
     if (!QB.hasNative() || !window.Native.checkUpdate) {
-      if (!quiet) toast('网页版请直接刷新；应用内更新只在安卓包里可用');
+      updateInfo = { ok: false, error: '网页预览不支持应用内安装，请用安卓包' };
+      refreshUpdateUI();
+      if (!quiet) toast('网页预览不支持应用内更新，请用安卓包');
       return;
     }
     updateQuiet = !!quiet;
+    const el = $('updateStatus');
+    if (el) el.textContent = '正在检查更新…';
     if (!quiet) toast('正在检查更新…');
-    try { Native.checkUpdate(); } catch (e) { if (!quiet) toast('检查失败：' + e.message); }
+    try { Native.checkUpdate(); } catch (e) {
+      updateInfo = { ok: false, error: e.message || '无法检查' };
+      refreshUpdateUI();
+      if (!quiet) toast('检查失败：' + e.message);
+    }
   }
 
   function openUpdateModal() {
@@ -2252,24 +2396,42 @@
   }
 
   function startUpdateDownload() {
-    if (!updateInfo || !updateInfo.url) { toast('没有下载地址'); return; }
+    if (!updateInfo || !updateInfo.hasUpdate || !updateInfo.url) { toast('没有可下载的更新'); return; }
+    if (!canInstallUpdates()) {
+      pendingUpdateAfterPermission = true;
+      openInstallPermissionModal();
+      return;
+    }
+    pendingUpdateAfterPermission = false;
+    updateInfo.downloading = true;
+    updateInfo.error = '';
+    refreshUpdateUI();
     openModal('<h3>正在下载更新</h3><div class="sub">' + esc(updateInfo.tag) + '</div>' +
       '<div class="bar" style="margin:16px 0"><i id="upBar" style="width:0%"></i></div>' +
       '<div class="hint" id="upPct">0%</div>');
-    try { Native.downloadUpdate(updateInfo.url, updateInfo.tag); } catch (e) { toast('下载失败：' + e.message); }
+    try { Native.downloadUpdate(updateInfo.url, updateInfo.tag); } catch (e) {
+      updateInfo.downloading = false;
+      updateInfo.error = e.message || '下载失败';
+      refreshUpdateUI();
+      toast('下载失败：' + e.message);
+    }
   }
 
   window.__qbUpdate = function (res) {
     if (!res || !res.ok) {
+      updateInfo = { ok: false, error: (res && res.error) || '网络错误' };
+      refreshUpdateUI();
       if (!updateQuiet) toast('检查更新失败：' + ((res && res.error) || '网络错误'));
       return;
     }
     updateInfo = res;
+    updateInfo.ok = true;
+    refreshUpdateUI();
     if (res.hasUpdate) {
       toast('发现新版本 ' + res.tag + '，正在下载…');
       if (!updateAutoStarted) {
         updateAutoStarted = true;
-        setTimeout(() => { if (updateInfo && updateInfo.hasUpdate) startUpdateDownload(); }, 600);
+        setTimeout(() => { if (updateInfo && updateInfo.hasUpdate && !updateInfo.downloading) startUpdateDownload(); }, 600);
       }
     } else if (!updateQuiet) {
       toast('已是最新版本 ' + (res.current || appVersion()));
@@ -2278,12 +2440,25 @@
   window.__qbUpdateProgress = function (pct) {
     const bar = $('upBar');
     const p = $('upPct');
+    if (updateInfo) updateInfo.progress = pct;
     if (bar) bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
     if (p) p.textContent = pct >= 100 ? '下载完成，正在打开安装器…' : '下载中 ' + pct + '%';
+    const el = $('updateStatus');
+    if (el) el.textContent = pct >= 100 ? '下载完成，正在打开安装器…' : '正在下载更新 ' + pct + '%';
   };
   window.__qbUpdateFailed = function () {
     updateAutoStarted = false;
-    toast('更新下载失败，可以到「关于」里重试');
+    if (updateInfo) { updateInfo.downloading = false; updateInfo.error = '下载失败'; }
+    refreshUpdateUI();
+    toast('更新下载失败，可以到「我的」里重试');
+  };
+
+  window.__qbResume = function () {
+    if (tab === 'me') renderMe();
+    if (pendingUpdateAfterPermission && canInstallUpdates() && updateInfo && updateInfo.hasUpdate) {
+      pendingUpdateAfterPermission = false;
+      setTimeout(() => { if (updateInfo && updateInfo.hasUpdate) startUpdateDownload(); }, 350);
+    }
   };
 
   // ── 导入 ─────────────────────────────────────────────────
@@ -2377,7 +2552,11 @@
   document.addEventListener('click', function (e) {
     const vm = $('viewerMenu');
     if (vm && !vm.classList.contains('hidden') && !e.target.closest('#viewerMenu') && !e.target.closest('[data-act="viewer-more"]')) vm.classList.add('hidden');
-    const tabBtn = e.target.closest('#tabs button');
+    if (!e.target.closest('.combo')) {
+      const comboBox = $('recordPaperResults');
+      if (comboBox) comboBox.classList.add('hidden');
+    }
+    const tabBtn = e.target.closest('#tabs button[data-tab], .side-nav button[data-tab]');
     if (tabBtn) {
       if (db.session) { save(); db.session = null; }
       if (browse) browse = null;
@@ -2405,6 +2584,19 @@
     }
     if (act === 'sync') { syncBanks(false); return; }
     if (act === 'go-me') { showTab('me'); return; }
+    if (act === 'go-files') { showTab('files'); return; }
+    if (act === 'go-records') { showTab('records'); return; }
+    if (act === 'set-theme') {
+      applyTheme(b.getAttribute('data-theme') === 'dark' ? 'dark' : 'light', true);
+      if (tab === 'me') renderMe();
+      return;
+    }
+    if (act === 'toggle-auto-update') {
+      setAutoUpdate(!autoUpdateEnabled());
+      if (tab === 'me') renderMe();
+      toast(autoUpdateEnabled() ? '已开启启动自动检查' : '已关闭启动自动检查');
+      return;
+    }
     if (act === 'lib-mode') {
       libraryMode = b.getAttribute('data-mode') === 'files' ? 'files' : 'banks';
       fileTrashMode = false;
@@ -2493,6 +2685,15 @@
       return;
     }
     if (act === 'check-update') { checkUpdate(false); return; }
+    if (act === 'open-install-permission') {
+      pendingUpdateAfterPermission = true;
+      try {
+        closeModal();
+        if (QB.hasNative() && window.Native.openInstallSettings) Native.openInstallSettings();
+        else toast('请到系统设置里允许安装未知应用');
+      } catch (e) { toast('打不开权限设置：' + e.message); }
+      return;
+    }
     if (act === 'download-update') { startUpdateDownload(); return; }
     if (act === 'open-about') { openAbout(); return; }
     if (act === 'open-github') {
@@ -2545,27 +2746,55 @@
     if (act === 'new-record') { openRecordModal(''); return; }
     if (act === 'edit-record') { openRecordModal(b.getAttribute('data-id')); return; }
     if (act === 'record-filter') {
-      recordFilter = b.getAttribute('data-paper') || '';
+      recordFilter = b.getAttribute('data-cat') || '';
       renderRecords();
+      return;
+    }
+    if (act === 'pick-record-paper') {
+      const id = b.getAttribute('data-id') || '';
+      const name = b.getAttribute('data-name') || '';
+      const hidden = $('recordPaper');
+      const input = $('recordPaperSearch');
+      if (hidden) { hidden.value = id; hidden.setAttribute('data-name', name); }
+      if (input) input.value = name;
+      const cat = $('recordCategory');
+      if (cat && !cat.value.trim()) cat.value = b.getAttribute('data-cat') || '';
+      const box = $('recordPaperResults');
+      if (box) box.classList.add('hidden');
+      return;
+    }
+    if (act === 'clear-record-paper') {
+      const hidden = $('recordPaper');
+      const input = $('recordPaperSearch');
+      if (hidden) { hidden.value = ''; hidden.setAttribute('data-name', ''); }
+      if (input) input.value = '';
+      const box = $('recordPaperResults');
+      if (box) box.classList.add('hidden');
       return;
     }
     if (act === 'save-record') {
       const id = b.getAttribute('data-id') || '';
       const content = (($('recordText') || {}).value || '').trim();
-      const paperId = ($('recordPaper') || {}).value || '';
+      const typedName = (($('recordPaperSearch') || {}).value || '').trim();
+      let paperId = ($('recordPaper') || {}).value || '';
+      if (!paperId && typedName) {
+        const hit = db.filesCache.find((f) => f.name.toLowerCase() === typedName.toLowerCase()) ||
+          db.filesCache.find((f) => f.name.toLowerCase().includes(typedName.toLowerCase()));
+        if (hit) paperId = hit.id;
+      }
+      const category = (($('recordCategory') || {}).value || '').trim();
       if (!content) { toast('先写点记录内容'); return; }
       const paper = db.filesCache.find((f) => f.id === paperId);
       const now = new Date().toISOString();
       if (id) {
         const rec = (db.records || []).find((x) => x.id === id);
-        if (rec) Object.assign(rec, { paperId: paperId, paperName: paper ? paper.name : '', content: content, updatedAt: now });
+        if (rec) Object.assign(rec, { paperId: paperId, paperName: paper ? paper.name : '', category: category, content: content, updatedAt: now });
       } else {
         db.records.push({
-          id: uid(), paperId: paperId, paperName: paper ? paper.name : '',
+          id: uid(), paperId: paperId, paperName: paper ? paper.name : '', category: category,
           content: content, createdAt: now, updatedAt: now,
         });
       }
-      recordFilter = '';
       save();
       closeModal();
       renderRecords();
@@ -2909,6 +3138,10 @@
   });
 
   // 大题输入实时保存，重渲染不丢
+  document.addEventListener('focusin', function (e) {
+    if (e.target && e.target.id === 'recordPaperSearch') renderRecordPaperResults(e.target.value);
+  });
+
   document.addEventListener('input', function (e) {
     if (e.target && e.target.id === 'essayInput' && db.session) {
       const q = db.banks[db.session.bankId].questions.find((x) => x.id === db.session.ids[db.session.idx]);
@@ -2919,6 +3152,17 @@
       renderFiles();
       const box = $('fileSearch');
       if (box) { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) {} }
+    }
+    if (e.target && e.target.id === 'recordSearch') {
+      recordQuery = e.target.value || '';
+      renderRecords();
+      const box = $('recordSearch');
+      if (box) { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) {} }
+    }
+    if (e.target && e.target.id === 'recordPaperSearch') {
+      const hidden = $('recordPaper');
+      if (hidden && e.target.value !== (hidden.getAttribute('data-name') || '')) hidden.value = '';
+      renderRecordPaperResults(e.target.value);
     }
     if (e.target && e.target.id === 'vmNote') {
       saveViewerMarks();
@@ -2971,7 +3215,7 @@
   function initSync() {
     showTab('files');
     syncFiles(true);
-    if (QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
+    if (autoUpdateEnabled() && QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
   }
 
   async function boot() {
@@ -2989,7 +3233,7 @@
     renderSideUser(currentUser);
     await hydrateLocalFiles();
     showTab('files');
-    if (QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
+    if (autoUpdateEnabled() && QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
   }
 
   boot();
