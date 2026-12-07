@@ -111,6 +111,7 @@
     if (!Array.isArray(d.trashCache)) d.trashCache = [];
     if (!Array.isArray(d.wrongSets)) d.wrongSets = [];
     if (!Array.isArray(d.records)) d.records = [];
+    if (!Array.isArray(d.categories)) d.categories = [];
     if (!d.settings || typeof d.settings !== 'object') d.settings = {};
     if (typeof d.settings.goal !== 'number') d.settings.goal = 20;
     if (d.session && !Array.isArray(d.session.ids)) d.session = null;
@@ -941,9 +942,9 @@
 
   function appVersion() {
     try {
-      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.4';
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.5';
     } catch (e) {}
-    return '0.2.4';
+    return '0.2.5';
   }
 
   function renderMe() {
@@ -953,6 +954,7 @@
     const showUpdate = !!(updateInfo && updateInfo.hasUpdate);
     const installOk = canInstallUpdates();
     const nativeApp = QB.hasNative();
+    const catCount = categoryNames().length;
     let html = '<div class="top"><h1>我的</h1></div>' +
       '<div class="me-card"><span class="me-avatar">本</span>' +
       '<div class="me-id"><b>本机</b><span>资料与记录只保存在这台手机</span></div></div>' +
@@ -978,6 +980,9 @@
       '<button class="btn small" data-act="open-install-permission">' + (installOk ? '查看' : '去开启') + '</button></div>' : '') +
       '</div>' +
       '<div class="settings-group">' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">分类管理</div>' +
+      '<div class="setting-value">' + (catCount ? catCount + ' 个分类，可改名、合并或删除' : '还没有分类，可先创建') + '</div></div>' +
+      '<button class="btn small" data-act="manage-categories">管理</button></div>' +
       '<div class="setting-row"><div class="setting-main"><div class="setting-title">资料</div>' +
       '<div class="setting-value">' + db.filesCache.length + ' 份试卷，全部在本机</div></div>' +
       '<button class="btn small" data-act="go-files">查看</button></div>' +
@@ -1038,12 +1043,7 @@
     const rec = id ? (db.records || []).find((x) => x.id === id) : null;
     const selected = rec && rec.paperId ? db.filesCache.find((f) => f.id === rec.paperId) : null;
     const paperName = selected ? selected.name : (rec ? rec.paperName || '' : '');
-    const catOptions = [];
-    db.filesCache.forEach((f) => {
-      const c = String(f.category || '').trim();
-      if (c && c !== '待分类' && catOptions.indexOf(c) < 0) catOptions.push(c);
-    });
-    recordCategories(false).forEach((c) => { if (catOptions.indexOf(c) < 0) catOptions.push(c); });
+    const catOptions = categoryNames();
     const catList = catOptions.map((c) => '<option value="' + esc(c) + '"></option>').join('');
     openModal('<h3>' + (rec ? '编辑记录' : '新建记录') + '</h3>' +
       '<div class="field"><label>关联试卷（可选）</label>' +
@@ -1158,11 +1158,196 @@
     return { label: (e || 'FILE').toUpperCase().slice(0, 4), cls: 'other' };
   }
 
+  function normalizeCategory(v) {
+    return String(v == null ? '' : v).trim().replace(/\s+/g, ' ').slice(0, 20);
+  }
+
+  function ensureCategory(name) {
+    const c = normalizeCategory(name);
+    if (!c || c === '待分类') return '';
+    if (!Array.isArray(db.categories)) db.categories = [];
+    if (!db.categories.some((x) => normalizeCategory(x) === c)) db.categories.push(c);
+    return c;
+  }
+
+  function categoryNames() {
+    const out = [];
+    const add = (v) => {
+      const c = normalizeCategory(v);
+      if (c && c !== '待分类' && out.indexOf(c) < 0) out.push(c);
+    };
+    (db.categories || []).forEach(add);
+    (db.filesCache || []).forEach((f) => add(f.category));
+    (db.trashCache || []).forEach((f) => add(f.category));
+    (db.records || []).forEach((r) => add(r.category));
+    return out.sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  }
+
+  function categoryStats(name) {
+    const c = normalizeCategory(name);
+    let files = 0;
+    let records = 0;
+    (db.filesCache || []).forEach((f) => { if (normalizeCategory(f.category) === c) files++; });
+    (db.trashCache || []).forEach((f) => { if (normalizeCategory(f.category) === c) files++; });
+    (db.records || []).forEach((r) => { if (normalizeCategory(r.category) === c) records++; });
+    return { files: files, records: records };
+  }
+
+  function retagCategory(oldName, newName) {
+    const oldC = normalizeCategory(oldName);
+    const newC = normalizeCategory(newName);
+    if (!oldC || oldC === newC) return 0;
+    let changed = 0;
+    (db.filesCache || []).forEach((f) => {
+      if (normalizeCategory(f.category) === oldC) { f.category = newC || '待分类'; changed++; }
+    });
+    (db.trashCache || []).forEach((f) => {
+      if (normalizeCategory(f.category) === oldC) { f.category = newC || '待分类'; changed++; }
+    });
+    (db.records || []).forEach((r) => {
+      if (normalizeCategory(r.category) === oldC) { r.category = newC; changed++; }
+    });
+    Object.keys(db.fileEdits || {}).forEach((id) => {
+      const e = db.fileEdits[id];
+      if (e && normalizeCategory(e.category) === oldC) { e.category = newC || '待分类'; changed++; }
+    });
+    return changed;
+  }
+
+  function renameCategoryGroup(oldNames, target) {
+    const wanted = [];
+    (oldNames || []).forEach((x) => {
+      const c = normalizeCategory(x);
+      if (c && c !== '待分类' && wanted.indexOf(c) < 0) wanted.push(c);
+    });
+    const next = normalizeCategory(target);
+    if (!next || next === '待分类') return false;
+    wanted.forEach((oldC) => { if (oldC !== next) retagCategory(oldC, next); });
+    db.categories = (db.categories || []).map(normalizeCategory)
+      .filter((c) => c && c !== '待分类' && (wanted.indexOf(c) < 0 || c === next));
+    ensureCategory(next);
+    if (fileCategory && wanted.indexOf(fileCategory) >= 0) fileCategory = next;
+    if (recordFilter && wanted.indexOf(recordFilter) >= 0) recordFilter = next;
+    save();
+    return true;
+  }
+
+  function deleteCategoryGroup(names) {
+    const set = [];
+    (names || []).forEach((x) => {
+      const c = normalizeCategory(x);
+      if (c && c !== '待分类' && set.indexOf(c) < 0) set.push(c);
+    });
+    if (!set.length) return { files: 0, records: 0 };
+    let files = 0;
+    let records = 0;
+    (db.filesCache || []).forEach((f) => {
+      if (set.indexOf(normalizeCategory(f.category)) >= 0) { f.category = '待分类'; files++; }
+    });
+    (db.trashCache || []).forEach((f) => {
+      if (set.indexOf(normalizeCategory(f.category)) >= 0) { f.category = '待分类'; files++; }
+    });
+    (db.records || []).forEach((r) => {
+      if (set.indexOf(normalizeCategory(r.category)) >= 0) { r.category = ''; records++; }
+    });
+    Object.keys(db.fileEdits || {}).forEach((id) => {
+      const e = db.fileEdits[id];
+      if (e && set.indexOf(normalizeCategory(e.category)) >= 0) e.category = '待分类';
+    });
+    db.categories = (db.categories || []).map(normalizeCategory)
+      .filter((c) => c && c !== '待分类' && set.indexOf(c) < 0);
+    if (set.indexOf(normalizeCategory(fileCategory)) >= 0) fileCategory = '';
+    if (set.indexOf(normalizeCategory(recordFilter)) >= 0) recordFilter = '';
+    save();
+    return { files: files, records: records };
+  }
+
+  function selectedCategoryNames() {
+    return Array.prototype.map.call(document.querySelectorAll('.cat-check:checked'), (el) => el.value);
+  }
+
+  function updateCategorySelection() {
+    const checks = Array.prototype.slice.call(document.querySelectorAll('.cat-check'));
+    const selected = checks.filter((el) => el.checked);
+    const all = $('catAll');
+    if (all) {
+      all.checked = checks.length > 0 && selected.length === checks.length;
+      all.indeterminate = selected.length > 0 && selected.length < checks.length;
+    }
+    const count = $('catSelectedCount');
+    if (count) count.textContent = '已选 ' + selected.length + ' 个';
+    ['catBatchRename', 'catBatchDelete'].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.disabled = selected.length === 0;
+    });
+  }
+
+  function categoryRowHtml(name) {
+    const s = categoryStats(name);
+    return '<div class="cat-manage-row">' +
+      '<input type="checkbox" class="cat-check" value="' + esc(name) + '" aria-label="选择分类">' +
+      '<div class="cat-manage-main"><b>' + esc(name) + '</b><span>' + s.files + ' 份资料 · ' + s.records + ' 条记录</span></div>' +
+      '<button class="btn ghost small" data-act="rename-category" data-cat="' + esc(name) + '">改名</button>' +
+      '<button class="btn danger small" data-act="delete-category" data-cat="' + esc(name) + '">删除</button></div>';
+  }
+
+  function openCategoryManager(opts) {
+    opts = opts || {};
+    const names = categoryNames();
+    const rows = names.map(categoryRowHtml).join('');
+    const html = '<div class="cat-manager-head"><div class="cat-manager-title"><h3>分类管理</h3>' +
+      '<div class="sub">' + (names.length ? names.length + ' 个分类' : '还没有分类') + ' · 可新建、改名、合并或删除</div></div>' +
+      '<button class="btn ghost small" data-act="close-modal">完成</button></div>' +
+      '<div class="cat-create"><input id="newCatName" class="text" maxlength="20" autocomplete="off" placeholder="输入新分类名称">' +
+      '<button class="btn primary small" data-act="create-category">新建</button></div>' +
+      (names.length
+        ? '<div class="cat-manage-tools"><label class="cat-check-all"><input type="checkbox" id="catAll"><span>全选</span></label>' +
+          '<span id="catSelectedCount" class="cat-selected">已选 0 个</span><span class="grow"></span>' +
+          '<button class="btn small" id="catBatchRename" data-act="batch-rename-categories" disabled>批量改名</button>' +
+          '<button class="btn danger small" id="catBatchDelete" data-act="batch-delete-categories" disabled>批量删除</button></div>' +
+          '<div class="cat-manage-list">' + rows + '</div>'
+        : '<div class="cat-manage-empty">还没有分类，先在上面新建一个。</div>') +
+      '<div class="hint">删除分类不会删除资料或记录；资料会回到“待分类”，记录会回到“未分类”。批量改名会把选中的分类合并成一个名字。</div>';
+    openModal(html);
+    if (typeof opts.scrollTop === 'number') modalBody.scrollTop = opts.scrollTop;
+    updateCategorySelection();
+    if (opts.focusCreate) setTimeout(() => { const el = $('newCatName'); if (el) el.focus(); }, 50);
+  }
+
+  function refreshCategoryViews() {
+    if (tab === 'files') renderFiles();
+    else if (tab === 'records') renderRecords();
+    else if (tab === 'me') renderMe();
+  }
+
+  function rerenderCategoryManager(opts) {
+    const top = modalBody.scrollTop;
+    refreshCategoryViews();
+    openCategoryManager(Object.assign({ scrollTop: top }, opts || {}));
+  }
+
+  function createCategoryFromInput() {
+    const input = $('newCatName');
+    const name = normalizeCategory(input && input.value);
+    if (!name) { toast('先输入分类名称'); if (input) input.focus(); return; }
+    if (name === '待分类') { toast('“待分类”是默认分类，不能新建'); return; }
+    if (categoryNames().indexOf(name) >= 0) { toast('这个分类已经存在'); if (input) input.focus(); return; }
+    ensureCategory(name);
+    save();
+    rerenderCategoryManager({ focusCreate: true });
+    toast('分类已创建');
+  }
+
   function materialCategories() {
     const out = [];
+    (db.categories || []).forEach((x) => {
+      const c = normalizeCategory(x);
+      if (c && c !== '待分类' && out.indexOf(c) < 0) out.push(c);
+    });
     db.filesCache.forEach((f) => {
-      const c = String(f.category || '待分类');
-      if (out.indexOf(c) < 0) out.push(c);
+      const c = normalizeCategory(f.category);
+      const label = c || '待分类';
+      if (out.indexOf(label) < 0) out.push(label);
     });
     return out;
   }
@@ -1173,7 +1358,7 @@
   }
 
   function openNewPaper() {
-    const cats = materialCategories();
+    const cats = categoryNames();
     const options = cats.map((c) => '<option value="' + esc(c) + '"></option>').join('');
     openModal('<h3>新建试卷</h3>' +
       '<div class="field"><label>试卷名称</label><input id="paperName" class="text" maxlength="80" placeholder="例如：数据库期末卷"></div>' +
@@ -1221,17 +1406,16 @@
         .join(' ').toLowerCase().includes(q));
     }
 
-    let html = '<div class="top"><h1>资料<span class="sub">' + db.filesCache.length + ' 份</span></h1></div>' +
+    let html = '<div class="top"><h1>资料<span class="sub">' + db.filesCache.length + ' 份</span></h1>' +
+      '<button class="btn ghost small" data-act="manage-categories">分类管理</button></div>' +
       '<div class="material-actions"><button class="btn primary" data-act="new-paper">＋ 新建试卷</button>' +
       '<button class="icon-btn" data-act="sync-files" title="刷新">↻</button></div>';
 
-    if (cats.length) {
-      html += '<div class="cat-bar"><button class="chip ' + (!fileCategory ? 'on' : '') + '" data-act="paper-cat" data-cat="">全部</button>';
-      cats.forEach((c) => {
-        html += '<button class="chip ' + (fileCategory === c ? 'on' : '') + '" data-act="paper-cat" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
-      });
-      html += '</div>';
-    }
+    html += '<div class="cat-bar"><button class="chip ' + (!fileCategory ? 'on' : '') + '" data-act="paper-cat" data-cat="">全部</button>';
+    cats.forEach((c) => {
+      html += '<button class="chip ' + (fileCategory === c ? 'on' : '') + '" data-act="paper-cat" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
+    });
+    html += '<button class="chip add" data-act="new-category">＋ 分类</button></div>';
 
     html += '<div class="explorer-toolbar"><label class="explorer-search"><span>⌕</span>' +
       '<input id="fileSearch" class="text" placeholder="搜索试卷" value="' + esc(fileQuery) + '"></label>' +
@@ -1315,7 +1499,8 @@
       '<button class="btn danger small" data-act="delete-file" data-id="' + f.id + '">删除</button></div>' : '</div>') +
       (mine ? '<details class="edit-box"><summary>属性</summary>' +
       '<input class="text" id="feName" value="' + esc(f.name) + '" placeholder="文件名">' +
-      '<input class="text" id="feCat" value="' + esc(f.category || '') + '" placeholder="分类（可选）">' +
+      '<input class="text" id="feCat" value="' + esc(f.category || '') + '" list="feCatList" placeholder="分类（可选）">' +
+      '<datalist id="feCatList">' + categoryNames().map((c) => '<option value="' + esc(c) + '"></option>').join('') + '</datalist>' +
       '<textarea class="text" id="feNote" rows="3" placeholder="备注">' + esc(f.note || '') + '</textarea>' +
       '<div class="actions"><button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">保存修改</button></div></details>' : ''));
   }
@@ -1437,6 +1622,7 @@
     meta.mime = file.type || '';
     meta.size = file.size;
     meta.category = opts.presetCategory || (old ? old.category : '') || '待分类';
+    ensureCategory(meta.category);
     meta.tags = old && Array.isArray(old.tags) ? old.tags : [];
     meta.note = old ? (old.note || '') : '';
     meta.version = old ? (Number(old.version) || 1) + 1 : 1;
@@ -2705,6 +2891,53 @@
       } catch (e) { toast('打开失败：' + e.message); }
       return;
     }
+    if (act === 'manage-categories') { openCategoryManager(); return; }
+    if (act === 'new-category') { openCategoryManager({ focusCreate: true }); return; }
+    if (act === 'create-category') { createCategoryFromInput(); return; }
+    if (act === 'rename-category') {
+      const oldName = b.getAttribute('data-cat') || '';
+      const target = normalizeCategory(prompt('把「' + oldName + '」改名为：', oldName));
+      if (!target || target === oldName) return;
+      if (target === '待分类') { toast('不能改成“待分类”'); return; }
+      const merged = categoryNames().indexOf(target) >= 0;
+      renameCategoryGroup([oldName], target);
+      rerenderCategoryManager();
+      toast(merged ? '已合并到「' + target + '」' : '分类已改名');
+      return;
+    }
+    if (act === 'delete-category') {
+      const name = b.getAttribute('data-cat') || '';
+      const s = categoryStats(name);
+      if (!confirm('删除分类「' + name + '」？\n' + s.files + ' 份资料会回到“待分类”，' + s.records + ' 条记录会回到“未分类”。\n资料和记录本身不会删除。')) return;
+      deleteCategoryGroup([name]);
+      rerenderCategoryManager();
+      toast('分类已删除');
+      return;
+    }
+    if (act === 'batch-rename-categories') {
+      const selected = selectedCategoryNames();
+      if (!selected.length) { toast('先勾选要改名的分类'); return; }
+      const target = normalizeCategory(prompt('把选中的 ' + selected.length + ' 个分类合并为：', selected[0]));
+      if (!target) return;
+      if (target === '待分类') { toast('不能改成“待分类”'); return; }
+      const merged = categoryNames().indexOf(target) >= 0 && selected.indexOf(target) < 0;
+      renameCategoryGroup(selected, target);
+      rerenderCategoryManager();
+      toast(merged ? '已合并到「' + target + '」' : '已批量改名');
+      return;
+    }
+    if (act === 'batch-delete-categories') {
+      const selected = selectedCategoryNames();
+      if (!selected.length) { toast('先勾选要删除的分类'); return; }
+      let files = 0;
+      let records = 0;
+      selected.forEach((name) => { const s = categoryStats(name); files += s.files; records += s.records; });
+      if (!confirm('删除选中的 ' + selected.length + ' 个分类？\n' + files + ' 份资料会回到“待分类”，' + records + ' 条记录会回到“未分类”。\n资料和记录本身不会删除。')) return;
+      deleteCategoryGroup(selected);
+      rerenderCategoryManager();
+      toast('已删除 ' + selected.length + ' 个分类');
+      return;
+    }
     if (act === 'new-paper') { openNewPaper(); return; }
     if (act === 'paper-kind') {
       const kind = b.getAttribute('data-kind') || 'file';
@@ -2785,6 +3018,7 @@
       }
       const category = (($('recordCategory') || {}).value || '').trim();
       if (!content) { toast('先写点记录内容'); return; }
+      ensureCategory(category);
       const paper = db.filesCache.find((f) => f.id === paperId);
       const paperName = paper ? paper.name : typedName;
       const now = new Date().toISOString();
@@ -2840,6 +3074,7 @@
       if (!f) return;
       f.name = e.name || f.name;
       f.category = e.category || '待分类';
+      ensureCategory(f.category);
       f.note = e.note;
       f.updatedAt = new Date().toISOString();
       delete db.fileEdits[id];
@@ -2856,6 +3091,7 @@
       if (!f) return;
       f.name = e.name || f.name;
       f.category = e.category || '待分类';
+      ensureCategory(f.category);
       f.note = e.note;
       f.updatedAt = new Date().toISOString();
       delete db.fileEdits[id];
@@ -3171,8 +3407,24 @@
     }
   });
 
+  document.addEventListener('change', function (e) {
+    const el = e.target;
+    if (!el) return;
+    if (el.id === 'catAll') {
+      Array.prototype.forEach.call(document.querySelectorAll('.cat-check'), (x) => { x.checked = !!el.checked; });
+      updateCategorySelection();
+      return;
+    }
+    if (el.classList && el.classList.contains('cat-check')) updateCategorySelection();
+  });
+
   // 文件选择
   document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target && e.target.id === 'newCatName') {
+      e.preventDefault();
+      createCategoryFromInput();
+      return;
+    }
     if (e.key === 'Enter' && e.target && ['authName', 'authPin', 'authInvite'].includes(e.target.id)) {
       e.preventDefault();
       submitAuth();

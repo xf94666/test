@@ -886,6 +886,24 @@ main#view { flex: 1; width: 100%; max-width: none; margin: 0; padding: 0 18px ca
 .paper-sub { margin-top: 3px; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cat-bar { display: flex; gap: 7px; overflow-x: auto; padding: 0 0 12px; -webkit-overflow-scrolling: touch; }
 .cat-bar::-webkit-scrollbar { display: none; }
+.cat-manager-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+.cat-manager-title { flex: 1; min-width: 0; }
+.cat-manager-head .btn { flex: none; }
+.cat-create { display: flex; gap: 8px; margin: 10px 0 12px; }
+.cat-create .text { flex: 1; min-width: 0; }
+.cat-manage-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 2px; }
+.cat-check-all { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--muted); font-size: 12px; }
+.cat-check-all input, .cat-manage-row input[type="checkbox"] { width: 16px; height: 16px; flex: none; accent-color: var(--green); }
+.cat-selected { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.cat-manage-tools .btn { height: 30px; padding: 0 9px; }
+.cat-manage-list { margin-top: 2px; }
+.cat-manage-row { display: flex; align-items: center; gap: 9px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.cat-manage-row:last-child { border-bottom: 0; }
+.cat-manage-main { flex: 1; min-width: 0; }
+.cat-manage-main b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }
+.cat-manage-main span { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
+.cat-manage-row .btn { flex: none; height: 30px; padding: 0 9px; font-size: 12px; }
+.cat-manage-empty { padding: 30px 12px; text-align: center; color: var(--muted); font-size: 13px; }
 .paper-file { width: 100%; margin-top: 10px; font-size: 13px; }
 select.text { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px 11px; font-size: 14px; background: #fff; color: var(--ink); outline: none; }
 select.text:focus { border-color: var(--green); }
