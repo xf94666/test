@@ -10,7 +10,7 @@
   const TYPE_LABEL = { single: '单选', multiple: '多选', judge: '判断', fill: '填空', essay: '大题' };
   const MODE_LABEL = { seq: '顺序练习', random: '随机练习', wrong: '错题重练', daily: '每日一练', exam: '模拟考' };
 
-  let LS_KEY = LS_BASE;
+  let LS_KEY = 'qb.local.v1';
   let db = load(LS_KEY);
   let currentUser = null;
   let authToken = '';
@@ -90,6 +90,69 @@
       if (db.attempts.length > 3000) db.attempts = db.attempts.slice(-3000);
       localStorage.setItem(LS_KEY, JSON.stringify(db));
     } catch (e) { toast('本地存储不足，请清理数据'); }
+  }
+
+  // ── 本机文件库（IndexedDB，存原始 Blob）──────────────────
+  const LOCAL_DB = 'quizbook-local';
+  const LOCAL_STORE = 'files';
+  let localDbPromise = null;
+
+  function openLocalDb() {
+    if (localDbPromise) return localDbPromise;
+    localDbPromise = new Promise((resolve, reject) => {
+      try {
+        const req = indexedDB.open(LOCAL_DB, 1);
+        req.onupgradeneeded = () => {
+          const d = req.result;
+          if (!d.objectStoreNames.contains(LOCAL_STORE)) d.createObjectStore(LOCAL_STORE, { keyPath: 'id' });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('本机文件库打开失败'));
+      } catch (e) { reject(e); }
+    });
+    return localDbPromise;
+  }
+
+  function localPut(rec) {
+    return openLocalDb().then((d) => new Promise((resolve, reject) => {
+      const tx = d.transaction(LOCAL_STORE, 'readwrite');
+      tx.objectStore(LOCAL_STORE).put(rec);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('写入本机文件失败'));
+    }));
+  }
+
+  function localGet(id) {
+    return openLocalDb().then((d) => new Promise((resolve, reject) => {
+      const tx = d.transaction(LOCAL_STORE, 'readonly');
+      const req = tx.objectStore(LOCAL_STORE).get(id);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error('读取本机文件失败'));
+    }));
+  }
+
+  function localDelete(id) {
+    return openLocalDb().then((d) => new Promise((resolve, reject) => {
+      const tx = d.transaction(LOCAL_STORE, 'readwrite');
+      tx.objectStore(LOCAL_STORE).delete(id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('删除本机文件失败'));
+    }));
+  }
+
+  async function hydrateLocalFiles() {
+    try {
+      await openLocalDb();
+      const all = (db.filesCache || []).concat(db.trashCache || []);
+      for (const f of all) {
+        if (f._url) continue;
+        const rec = await localGet(f.id);
+        if (rec && rec.blob) f._url = URL.createObjectURL(rec.blob);
+        else f._missing = true;
+      }
+    } catch (e) {
+      toast('本机文件库打开失败：' + e.message);
+    }
   }
 
   function saveAuth() {
@@ -846,9 +909,9 @@
 
   function appVersion() {
     try {
-      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.0';
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.1';
     } catch (e) {}
-    return '0.2.0';
+    return '0.2.1';
   }
 
   function renderMe() {
@@ -971,23 +1034,16 @@
       _pending: !!(e.name != null || e.category != null || e.note != null),
     });
   }
-  function fileUrl(f) { return QB.fileUrl('/api/v1/files/' + f.id + (f._marked ? '/marked' : '/raw')); }
+  function fileUrl(f) {
+    if (f && f._url) return f._url;
+    return '';
+  }
 
   async function syncFiles(quiet) {
-    try {
-      const [active, trash] = await Promise.all([
-        QB.api('/files'),
-        QB.api('/files?trash=1'),
-      ]);
-      db.filesCache = (active && active.files) || [];
-      db.trashCache = (trash && trash.files) || [];
-      save();
-      if (tab === 'files') renderFiles();
-      return true;
-    } catch (e) {
-      if (!quiet) toast('连不上服务器：' + e.message);
-      return false;
-    }
+    await hydrateLocalFiles();
+    if (tab === 'files') renderFiles();
+    if (!quiet) toast('已刷新本机资料');
+    return true;
   }
 
   function fileBadge(f) {
@@ -1035,7 +1091,9 @@
       '<div class="actions"><button class="btn" data-act="close-modal">关闭</button></div>');
     (async () => {
       try {
-        const res = await fetch(fileUrl(f));
+        const url = fileUrl(f);
+        if (!url) throw new Error('本机文件不存在');
+        const res = await fetch(url);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const text = await res.text();
         const el = $('textPaperBody');
@@ -1156,8 +1214,7 @@
       '<input class="text" id="feName" value="' + esc(f.name) + '" placeholder="文件名">' +
       '<input class="text" id="feCat" value="' + esc(f.category || '') + '" placeholder="分类（可选）">' +
       '<textarea class="text" id="feNote" rows="3" placeholder="备注">' + esc(f.note || '') + '</textarea>' +
-      '<div class="actions"><button class="btn" data-act="save-local-edit" data-id="' + f.id + '">保存</button>' +
-      '<button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">上传</button></div></details>' : ''));
+      '<div class="actions"><button class="btn primary" data-act="push-file-edit" data-id="' + f.id + '">保存修改</button></div></details>' : ''));
   }
 
   function readFileEditForm() {
@@ -1230,6 +1287,66 @@
     }
   }
 
+  function nextLocalCode() {
+    let max = 0;
+    (db.filesCache || []).concat(db.trashCache || []).forEach((f) => {
+      const n = Number(String(f.code || '').replace(/\D/g, '')) || 0;
+      if (n > max) max = n;
+    });
+    return 'F' + String(max + 1).padStart(4, '0');
+  }
+
+  function nextLocalNo() {
+    let max = 0;
+    (db.filesCache || []).concat(db.trashCache || []).forEach((f) => {
+      const n = Number(f.no) || 0;
+      if (n > max) max = n;
+    });
+    return max + 1;
+  }
+
+  function localExt(name) {
+    const m = /\.([a-z0-9]+)$/i.exec(String(name || ''));
+    return m ? '.' + m[1].toLowerCase() : '';
+  }
+
+  async function saveLocalFile(file, opts) {
+    opts = opts || {};
+    const ext = localExt(file.name);
+    if (!ext) throw new Error('文件没有扩展名');
+    const allowed = ['.pdf', '.doc', '.docx', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.txt', '.md'];
+    if (allowed.indexOf(ext) < 0) throw new Error('不支持 ' + ext);
+    const old = opts.replaceId ? (db.filesCache || []).find((x) => x.id === opts.replaceId) : null;
+    const id = old ? old.id : uid();
+    const now = new Date().toISOString();
+    await localPut({ id, blob: file });
+    if (old?._url) { try { URL.revokeObjectURL(old._url); } catch (e) {} }
+    const meta = old || {
+      id: id,
+      no: nextLocalNo(),
+      code: nextLocalCode(),
+      createdAt: now,
+      ownerId: 'local',
+      visibility: 'private',
+    };
+    meta.name = opts.presetName || (old ? old.name : file.name);
+    meta.ext = ext;
+    meta.mime = file.type || '';
+    meta.size = file.size;
+    meta.category = opts.presetCategory || (old ? old.category : '') || '待分类';
+    meta.tags = old && Array.isArray(old.tags) ? old.tags : [];
+    meta.note = old ? (old.note || '') : '';
+    meta.version = old ? (Number(old.version) || 1) + 1 : 1;
+    meta.updatedAt = now;
+    meta.__local = true;
+    meta._url = URL.createObjectURL(file);
+    delete meta._missing;
+    if (!old) db.filesCache.push(meta);
+    delete db.fileEdits[id];
+    save();
+    return meta;
+  }
+
   async function uploadFile(file, replaceId, presetCategory, deferSync, rawUpload, presetName) {
     if (!file) return false;
     let f = file;
@@ -1244,33 +1361,21 @@
       } catch (e) {}
     }
     if (f.size > 25 * 1024 * 1024) { toast(f.name + ' 超过 25MB'); return false; }
-    let cat = presetCategory || '待分类';
-    toast('正在上传…');
+    toast('正在保存到本机…');
     try {
-      const data = await fileToBase64(f);
-      const body = { name: f.name, displayName: presetName || '', data, category: cat, visibility: 'public', rawUpload: !!rawUpload };
-      if (replaceId) {
-        body.id = replaceId;
-        const old = db.filesCache.find((f) => f.id === replaceId);
-        if (old) { body.category = old.category; body.tags = old.tags; body.note = old.note; }
-      }
-      const r = await QB.api('/files', { method: 'POST', body });
-      if (r && r.file) {
-        const idx = db.filesCache.findIndex((f) => f.id === r.file.id);
-        if (idx >= 0) db.filesCache[idx] = r.file; else db.filesCache.push(r.file);
-        delete db.fileEdits[r.file.id];
-        save();
-      }
-      toast((replaceId ? '已替换，版本 +1' : '上传成功') + savedMsg);
+      const old = replaceId ? db.filesCache.find((x) => x.id === replaceId) : null;
+      await saveLocalFile(f, {
+        replaceId: old ? old.id : null,
+        presetCategory: presetCategory,
+        presetName: presetName,
+      });
+      toast((replaceId ? '已替换，版本 +1' : '已保存到本机') + savedMsg);
       replaceFileId = null;
       closeModal();
-      if (!deferSync) {
-        await syncFiles(true);
-        if (tab === 'files') renderFiles();
-      }
+      if (tab === 'files') renderFiles();
       return true;
     } catch (e) {
-      toast('上传失败：' + e.message);
+      toast('保存失败：' + e.message);
       return false;
     }
   }
@@ -1316,6 +1421,10 @@
     if (['.pdf'].includes(ext)) type = 'pdf';
     else if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) type = 'image';
     else if (['.docx'].includes(ext)) type = 'docx';
+    if (!fileUrl(vf)) {
+      toast('本机文件不存在，可能已被清理');
+      return;
+    }
     if (type === 'other') {
       toast('这种格式需要外部应用打开；PDF / 图片 / docx 可直接在资料库查看');
       openExternalFile(f);
@@ -1953,11 +2062,9 @@
     const note = ($('vmNote') && $('vmNote').value || '').trim();
     saveViewerMarks();
     if (viewer.type === 'docx') {
-      try {
-        const r = await QB.api('/files/' + f.id, { method: 'PATCH', body: { note } });
-        if (r && r.file) replaceCacheFile(r.file);
-        toast('旁注已保存到资料库');
-      } catch (e) { toast('保存旁注失败：' + e.message); }
+      f.note = note;
+      save();
+      toast('旁注已保存在本机');
       return;
     }
     toast('正在生成批注副本…');
@@ -1965,14 +2072,10 @@
       let blob, ext;
       if (viewer.type === 'pdf') { blob = await buildAnnotatedPdf(); ext = '.pdf'; }
       else { blob = await buildAnnotatedImage(); ext = '.jpg'; }
-      const data = await blobToBase64(blob);
       const name = f.name.replace(/\.(pdf|png|jpg|jpeg|webp|gif)$/i, '') + '-批注' + ext;
-      const r = await QB.api('/files/' + f.id + '/marks', { method: 'POST', body: { data, name, ext, note } });
-      if (r && r.file) {
-        replaceCacheFile(r.file);
-        viewer.file = r.file;
-      }
-      toast('副本已保存到资料库，原件未动');
+      const copy = new File([blob], name, { type: ext === '.pdf' ? 'application/pdf' : 'image/jpeg', lastModified: Date.now() });
+      await saveLocalFile(copy, { presetCategory: f.category || '待分类' });
+      toast('批注副本已保存到本机，原件未动');
       renderFiles();
     } catch (e) {
       toast('保存副本失败：' + e.message);
@@ -2078,12 +2181,7 @@
   }
 
   function openExternalFile(f) {
-    if (QB.hasNative() && window.Native.openDoc) {
-      toast('正在下载，随后用系统应用打开…');
-      Native.openDoc(fileUrl(f), f.name);
-    } else {
-      window.open(fileUrl(f), '_blank');
-    }
+    toast('本机文件只在应用内打开；这种格式暂不支持预览');
   }
 
   // ── 弹层 ─────────────────────────────────────────────────
@@ -2491,8 +2589,7 @@
     }
     if (act === 'sync-files') {
       (async () => {
-        const ok = await syncFiles(false);
-        if (ok) toast('资料库已刷新');
+        await syncFiles(false);
       })();
       return;
     }
@@ -2508,9 +2605,15 @@
     if (act === 'save-local-edit') {
       const id = b.getAttribute('data-id');
       const e = readFileEditForm();
-      db.fileEdits[id] = e;
+      const f = db.filesCache.find((x) => x.id === id);
+      if (!f) return;
+      f.name = e.name || f.name;
+      f.category = e.category || '待分类';
+      f.note = e.note;
+      f.updatedAt = new Date().toISOString();
+      delete db.fileEdits[id];
       save();
-      toast('已保存在本机，尚未上传');
+      toast('已保存到本机');
       openFileDetail(id);
       renderFiles();
       return;
@@ -2518,20 +2621,17 @@
     if (act === 'push-file-edit') {
       const id = b.getAttribute('data-id');
       const e = readFileEditForm();
-      (async () => {
-        try {
-          const r = await QB.api('/files/' + id, { method: 'PATCH', body: e });
-          if (r && r.file) {
-            const idx = db.filesCache.findIndex((f) => f.id === id);
-            if (idx >= 0) db.filesCache[idx] = r.file;
-            delete db.fileEdits[id];
-            save();
-          }
-          toast('修改已上传');
-          closeModal();
-          renderFiles();
-        } catch (err) { toast('上传修改失败：' + err.message); }
-      })();
+      const f = db.filesCache.find((x) => x.id === id);
+      if (!f) return;
+      f.name = e.name || f.name;
+      f.category = e.category || '待分类';
+      f.note = e.note;
+      f.updatedAt = new Date().toISOString();
+      delete db.fileEdits[id];
+      save();
+      toast('已保存到本机');
+      closeModal();
+      renderFiles();
       return;
     }
     if (act === 'replace-file') {
@@ -2591,20 +2691,16 @@
     if (act === 'viewer-upload') { uploadViewerMarks(); return; }
     if (act === 'delete-file') {
       const id = b.getAttribute('data-id');
-      if (!confirm('移入垃圾站？原件会保留，之后可以还原。')) return;
-      (async () => {
-        try {
-          const r = await QB.api('/files/' + id, { method: 'DELETE' });
-          const f = db.filesCache.find((x) => x.id === id);
-          db.filesCache = db.filesCache.filter((x) => x.id !== id);
-          if (f && r && r.ok) db.trashCache.unshift(Object.assign({}, f, { trashed: true, trashedAt: new Date().toISOString() }));
-          delete db.fileEdits[id];
-          save();
-          toast('已移入垃圾站');
-          closeModal();
-          renderFiles();
-        } catch (err) { toast('移入垃圾站失败：' + err.message); }
-      })();
+      if (!confirm('移入垃圾站？文件仍保留在本机，之后可以还原。')) return;
+      const f = db.filesCache.find((x) => x.id === id);
+      if (!f) return;
+      db.filesCache = db.filesCache.filter((x) => x.id !== id);
+      db.trashCache.unshift(Object.assign({}, f, { trashed: true, trashedAt: new Date().toISOString() }));
+      delete db.fileEdits[id];
+      save();
+      toast('已移入垃圾站');
+      closeModal();
+      renderFiles();
       return;
     }
     if (act === 'open-trash') {
@@ -2619,28 +2715,26 @@
     }
     if (act === 'restore-file') {
       const id = b.getAttribute('data-id');
-      (async () => {
-        try {
-          const r = await QB.api('/files/' + id + '/restore', { method: 'POST' });
-          if (r && r.file) {
-            db.trashCache = db.trashCache.filter((x) => x.id !== id);
-            db.filesCache.push(r.file);
-            db.filesCache.sort((a, b) => (a.no || 0) - (b.no || 0));
-            save();
-            toast('已还原到资料库');
-            if (!db.trashCache.length) fileTrashMode = false;
-            renderFiles();
-          }
-        } catch (err) { toast('还原失败：' + err.message); }
-      })();
+      const f = db.trashCache.find((x) => x.id === id);
+      if (!f) return;
+      db.trashCache = db.trashCache.filter((x) => x.id !== id);
+      const restored = Object.assign({}, f);
+      delete restored.trashed;
+      delete restored.trashedAt;
+      db.filesCache.push(restored);
+      db.filesCache.sort((a, b) => (a.no || 0) - (b.no || 0));
+      save();
+      toast('已还原到资料库');
+      if (!db.trashCache.length) fileTrashMode = false;
+      renderFiles();
       return;
     }
     if (act === 'purge-file') {
       const id = b.getAttribute('data-id');
-      if (!confirm('彻底删除？这会真删掉服务器上的原件和批注版，不能恢复。')) return;
+      if (!confirm('彻底删除？这会删掉本机保存的原件，不能恢复。')) return;
       (async () => {
         try {
-          await QB.api('/files/' + id + '/purge', { method: 'DELETE' });
+          await localDelete(id);
           db.trashCache = db.trashCache.filter((x) => x.id !== id);
           save();
           toast(db.trashCache.length ? '已彻底删除' : '垃圾站已空，已返回资料库');
@@ -2873,48 +2967,29 @@
     }
   });
 
-  // 启动
+  // 启动：完全本机，不需要服务器
   function initSync() {
     showTab('files');
-    syncBanks(true);
-    flushAttempts();
     syncFiles(true);
-    setTimeout(flushAttempts, 5000);
     if (QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
-  }
-
-  async function refreshAuthStatus() {
-    try { renderAuth(await QB.api('/auth/status')); }
-    catch (e) { renderAuth({ needsSetup: false, groupName: '我的圈子', offline: true }); }
   }
 
   async function boot() {
     try {
       if (QB.hasNative() && window.Native.ready) Native.ready();
     } catch (e) {}
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null'); } catch (e) {}
-    if (saved && saved.token) {
-      QB.setToken(saved.token);
-      try {
-        const r = await QB.api('/auth/me');
-        applyAuth(saved.token, r.user);
-        return;
-      } catch (e) {
-        if (e.status === 401) {
-          clearAuth();
-          refreshAuthStatus();
-          return;
-        }
-        if (saved.user) {
-          applyAuth(saved.token, saved.user);
-          toast('连不上服务器，先显示本机缓存');
-          return;
-        }
-        clearAuth();
-      }
-    }
-    refreshAuthStatus();
+    currentUser = { id: 'local', name: '本机', groupName: '本机资料' };
+    authToken = '';
+    QB.setToken('');
+    LS_KEY = 'qb.local.v1';
+    db = load(LS_KEY);
+    document.body.classList.remove('auth-mode');
+    const tabs = $('tabs');
+    if (tabs) tabs.classList.remove('hidden');
+    renderSideUser(currentUser);
+    await hydrateLocalFiles();
+    showTab('files');
+    if (QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
   }
 
   boot();
