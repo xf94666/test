@@ -2,7 +2,7 @@
 
 一个只做安卓端的极简本机资料工具：**资料**、**做题记录**、**我的** 三个页面。所有内容都保存在手机本机，不需要电脑、服务器、账号或登录。
 
-工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.2.3`。
+工作名 `QuizBook`，包名 `com.quizbook.local`，当前版本 `0.2.4`。
 
 ## 页面
 
@@ -66,9 +66,9 @@ android\build.ps1 -Install -Serial 6b12428
 
 App 读 `https://api.github.com/repos/xf94666/test/releases/latest`，取 tag 作为版本号，下载 release 里的 `.apk`。发版时：
 
-1. 修改 `android\version.txt`（例如 `0.2.4`）；
+1. 修改 `android\version.txt`（例如 `0.2.5`）；
 2. 构建 APK；
-3. 在 GitHub 建一个 release，tag 用 `v0.2.4`，上传 APK 作为 asset。
+3. 在 GitHub 建一个 release，tag 用 `v0.2.5`，上传 APK 作为 asset。
 
 没有 release 或没有 `.apk` asset 时，检查更新只会提示“还没有发布版本”。
 
