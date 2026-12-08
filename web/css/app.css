@@ -904,6 +904,12 @@ main#view { flex: 1; width: 100%; max-width: none; margin: 0; padding: 0 18px ca
 .cat-manage-main span { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
 .cat-manage-row .btn { flex: none; height: 30px; padding: 0 9px; font-size: 12px; }
 .cat-manage-empty { padding: 30px 12px; text-align: center; color: var(--muted); font-size: 13px; }
+.share-list { margin: 8px 0 4px; border-top: 1px solid var(--line); }
+.share-item { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.share-item:last-child { border-bottom: 0; }
+.share-main { flex: 1; min-width: 0; }
+.share-main b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }
+.share-main span { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
 .paper-file { width: 100%; margin-top: 10px; font-size: 13px; }
 select.text { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px 11px; font-size: 14px; background: #fff; color: var(--ink); outline: none; }
 select.text:focus { border-color: var(--green); }
@@ -1134,3 +1140,34 @@ body.theme-dark .combo-item:active { background: var(--green-soft); }
 body.theme-dark .record-cat { background: #1a2633; color: var(--muted); }
 
 
+
+/* ── 统一图标与危险按钮（0.2.6）── */
+.ico {
+  width: 16px; height: 16px; flex: none; display: inline-block;
+  stroke: currentColor; fill: none; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px;
+}
+.btn .ico { width: 15px; height: 15px; }
+.btn.small .ico { width: 14px; height: 14px; }
+.icon-btn .ico { width: 18px; height: 18px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; }
+.chip .ico { width: 13px; height: 13px; }
+.setting-title { display: flex; align-items: center; gap: 6px; }
+.setting-title .ico { width: 15px; height: 15px; color: var(--green); }
+.explorer-search .ico { color: var(--muted); }
+.combo-clear .ico { width: 14px; height: 14px; }
+.btn.danger { background: #d63c35; border-color: #d63c35; color: #fff; }
+.btn.danger:active { background: #b32b25; }
+.btn.danger:disabled { background: #d63c35; color: #fff; }
+body.theme-dark .btn.danger { background: #e5484d; border-color: #e5484d; color: #fff; }
+body.theme-dark .btn.danger:active { background: #c73338; }
+.record-paper, .record-cat { display: inline-flex; align-items: center; gap: 4px; }
+.record-paper .ico, .record-cat .ico { width: 13px; height: 13px; }
+.modal-body .actions {
+  position: sticky;
+  bottom: calc(-18px - env(safe-area-inset-bottom));
+  z-index: 3;
+  background: var(--card);
+  padding: 10px 0 4px;
+  margin-top: 10px;
+}

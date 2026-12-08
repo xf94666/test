@@ -36,6 +36,7 @@
   let uploadModeResolve = null;  // 图片上传前“压缩 / 原图”选择
   let viewer = null;        // 内置查看器状态
   let pendingUpdateAfterPermission = false;
+  let pendingSharedCheck = false;
   const THEME_KEY = 'qb.theme.v1';
   const AUTO_UPDATE_KEY = 'qb.autoUpdate.v1';
 
@@ -71,6 +72,34 @@
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  const ICON_PATHS = {
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    tag: '<path d="M20.5 12.5 12.5 20.5 3.5 11.5V3.5h8l9 9z"/><circle cx="7.5" cy="7.5" r="1.3"/>',
+    pencil: '<path d="m4 20 4-1 10-10-3-3-10 10-1 4z"/><path d="m12 6 3 3"/>',
+    trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+    eye: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/>',
+    swap: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
+    check: '<path d="M4 12l5 5 11-11"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
+    download: '<path d="M12 4v11M8 11l4 4 4-4M5 20h14"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 8v.5M12 11v5"/>',
+    folder: '<path d="M3 7h6l2 2h10v10H3z"/>',
+    list: '<path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+    database: '<path d="M4 6c0-2 16-2 16 0v12c0 2-16 2-16 0z"/><path d="M4 6c0 2 16 2 16 0M4 12c0 2 16 2 16 0"/>',
+    archive: '<path d="M4 4h16v5H4zM5 9v11h14V9M9 13h6"/>',
+    palette: '<path d="M4 20c3 0 4-2 5-5l8-8-3-3-8 8c-3 1-5 2-5 5 0 2 0 3 3 3z"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/>',
+    upload: '<path d="M12 20V9M8 13l4-4 4 4M5 4h14"/>',
+    settings: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="17" r="1.6"/>',
+    external: '<path d="M14 4h6v6M20 4l-9 9M10 6H5v13h13v-5"/>'
+  };
+
+  function icon(name, cls) {
+    const path = ICON_PATHS[name] || '';
+    return '<svg class="ico ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true">' + path + '</svg>';
   }
   function pad(n) { return String(n).padStart(2, '0'); }
   function ymd(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
@@ -942,9 +971,9 @@
 
   function appVersion() {
     try {
-      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.5';
+      if (QB.hasNative() && window.Native.version) return window.Native.version() || '0.2.6';
     } catch (e) {}
-    return '0.2.5';
+    return '0.2.6';
   }
 
   function renderMe() {
@@ -959,46 +988,46 @@
       '<div class="me-card"><span class="me-avatar">本</span>' +
       '<div class="me-id"><b>本机</b><span>资料与记录只保存在这台手机</span></div></div>' +
       '<div class="settings-group">' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">外观</div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('palette') + '外观</div>' +
       '<div class="setting-value">默认浅色，可切换深色</div></div>' +
       '<div class="seg theme-seg">' +
       '<button data-act="set-theme" data-theme="light" class="' + (theme === 'light' ? 'on' : '') + '">浅色</button>' +
       '<button data-act="set-theme" data-theme="dark" class="' + (theme === 'dark' ? 'on' : '') + '">深色</button>' +
       '</div></div></div>' +
       '<div class="settings-group">' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">版本</div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('info') + '版本</div>' +
       '<div class="setting-value">QuizBook v' + esc(version) + '</div></div>' +
-      '<button class="btn primary small" data-act="check-update">检查更新</button></div>' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">更新状态</div>' +
+      '<button class="btn primary small" data-act="check-update">' + icon('refresh') + '检查更新</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('download') + '更新状态</div>' +
       '<div class="setting-value" id="updateStatus">' + esc(updateStatusText()) + '</div></div>' +
-      '<button class="btn primary small' + (showUpdate ? '' : ' hidden') + '" id="updateNow" data-act="download-update">立即更新</button></div>' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">自动检查更新</div>' +
+      '<button class="btn primary small' + (showUpdate ? '' : ' hidden') + '" id="updateNow" data-act="download-update">' + icon('download') + '立即更新</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('refresh') + '自动检查更新</div>' +
       '<div class="setting-value">启动时检查 GitHub Releases</div></div>' +
       '<button class="btn small" data-act="toggle-auto-update">' + (auto ? '已开启' : '已关闭') + '</button></div>' +
-      (nativeApp ? '<div class="setting-row"><div class="setting-main"><div class="setting-title">安装更新权限</div>' +
+      (nativeApp ? '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('settings') + '安装更新权限</div>' +
       '<div class="setting-value">' + (installOk ? '已允许，可直接下载安装' : '未允许，更新包无法安装') + '</div></div>' +
       '<button class="btn small" data-act="open-install-permission">' + (installOk ? '查看' : '去开启') + '</button></div>' : '') +
       '</div>' +
       '<div class="settings-group">' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">分类管理</div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('tag') + '分类管理</div>' +
       '<div class="setting-value">' + (catCount ? catCount + ' 个分类，可改名、合并或删除' : '还没有分类，可先创建') + '</div></div>' +
-      '<button class="btn small" data-act="manage-categories">管理</button></div>' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">资料</div>' +
+      '<button class="btn small" data-act="manage-categories">' + icon('tag') + '管理</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('folder') + '资料</div>' +
       '<div class="setting-value">' + db.filesCache.length + ' 份试卷，全部在本机</div></div>' +
-      '<button class="btn small" data-act="go-files">查看</button></div>' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">做题记录</div>' +
+      '<button class="btn small" data-act="go-files">' + icon('eye') + '查看</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('list') + '做题记录</div>' +
       '<div class="setting-value">' + (db.records || []).length + ' 条记录</div></div>' +
-      '<button class="btn small" data-act="go-records">查看</button></div>' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">数据存储</div>' +
+      '<button class="btn small" data-act="go-records">' + icon('eye') + '查看</button></div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('database') + '数据存储</div>' +
       '<div class="setting-value">手机本机存储，不上传服务器</div></div></div>' +
       '</div>' +
       '<div class="settings-group">' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">备份与恢复</div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('archive') + '备份与恢复</div>' +
       '<div class="setting-value">预留功能，后续版本加入</div></div>' +
       '<button class="btn small" disabled>预留</button></div>' +
-      '<div class="setting-row"><div class="setting-main"><div class="setting-title">关于</div>' +
+      '<div class="setting-row"><div class="setting-main"><div class="setting-title">' + icon('info') + '关于</div>' +
       '<div class="setting-value">版本信息与 GitHub 下载</div></div>' +
-      '<button class="btn small" data-act="open-about">打开</button></div>' +
+      '<button class="btn small" data-act="open-about">' + icon('external') + '打开</button></div>' +
       '</div>';
     view.innerHTML = html;
   }
@@ -1048,7 +1077,7 @@
     openModal('<h3>' + (rec ? '编辑记录' : '新建记录') + '</h3>' +
       '<div class="field"><label>关联试卷（可选）</label>' +
       '<div class="combo"><input id="recordPaperSearch" class="text" autocomplete="off" placeholder="输入试卷名称查找，不关联可以留空" value="' + esc(paperName) + '">' +
-      '<button type="button" class="combo-clear" data-act="clear-record-paper" title="清空">×</button>' +
+      '<button type="button" class="combo-clear" data-act="clear-record-paper" title="清空">' + icon('close') + '</button>' +
       '<div class="combo-list hidden" id="recordPaperResults"></div></div>' +
       '<input type="hidden" id="recordPaper" value="' + esc(rec && rec.paperId ? rec.paperId : '') + '" data-name="' + esc(paperName) + '">' +
       '<div class="hint">输入关键字可筛选试卷；也可以只填分类，不关联试卷。</div></div>' +
@@ -1057,8 +1086,8 @@
       '<datalist id="recordCategoryList">' + catList + '</datalist></div>' +
       '<div class="field"><label>记录内容</label><textarea id="recordText" class="text" rows="9" placeholder="写下这次做题的情况、错的地方、下次要注意什么…">' +
       esc(rec ? rec.content : '') + '</textarea></div>' +
-      '<div class="actions"><button class="btn" data-act="close-modal">取消</button>' +
-      '<button class="btn primary" data-act="save-record" data-id="' + (rec ? esc(rec.id) : '') + '">保存</button></div>');
+      '<div class="actions"><button class="btn" data-act="close-modal">' + icon('close') + '取消</button>' +
+      '<button class="btn primary" data-act="save-record" data-id="' + (rec ? esc(rec.id) : '') + '">' + icon('check') + '保存</button></div>');
     setTimeout(() => { const el = $('recordText'); if (el) el.focus(); }, 50);
   }
 
@@ -1075,8 +1104,8 @@
     }
 
     let html = '<div class="top"><h1>做题记录<span class="sub">' + all.length + ' 条</span></h1>' +
-      '<button class="btn primary small" data-act="new-record">＋ 新建</button></div>' +
-      '<div class="record-tools"><label class="explorer-search"><span>⌕</span>' +
+      '<button class="btn primary small" data-act="new-record">' + icon('plus') + '新建</button></div>' +
+      '<div class="record-tools"><label class="explorer-search">' + icon('search') +
       '<input id="recordSearch" class="text" placeholder="搜索记录、试卷或分类" value="' + esc(recordQuery) + '"></label></div>';
 
     if (all.length) {
@@ -1102,12 +1131,12 @@
       const cat = String(r.category || '').trim();
       const headLabel = r.paperName || (cat ? '仅分类' : '未关联试卷');
       html += '<div class="record-card">' +
-        '<div class="record-card-head"><span class="record-paper">' + esc(headLabel) + '</span>' +
-        (cat ? '<span class="record-cat">' + esc(cat) + '</span>' : '') +
+        '<div class="record-card-head"><span class="record-paper">' + icon('folder') + esc(headLabel) + '</span>' +
+        (cat ? '<span class="record-cat">' + icon('tag') + esc(cat) + '</span>' : '') +
         '<span class="record-date">' + esc(fmtRecordTime(r.updatedAt || r.createdAt)) + '</span></div>' +
         '<div class="record-body">' + esc(r.content || '').replace(/\n/g, '<br>') + '</div>' +
-        '<div class="record-actions"><button class="btn ghost small" data-act="edit-record" data-id="' + esc(r.id) + '">编辑</button>' +
-        '<button class="btn danger small" data-act="delete-record" data-id="' + esc(r.id) + '">删除</button></div></div>';
+        '<div class="record-actions"><button class="btn ghost small" data-act="edit-record" data-id="' + esc(r.id) + '">' + icon('pencil') + '编辑</button>' +
+        '<button class="btn danger small" data-act="delete-record" data-id="' + esc(r.id) + '">' + icon('trash') + '删除</button></div></div>';
     });
     view.innerHTML = html;
   }
@@ -1287,8 +1316,8 @@
     return '<div class="cat-manage-row">' +
       '<input type="checkbox" class="cat-check" value="' + esc(name) + '" aria-label="选择分类">' +
       '<div class="cat-manage-main"><b>' + esc(name) + '</b><span>' + s.files + ' 份资料 · ' + s.records + ' 条记录</span></div>' +
-      '<button class="btn ghost small" data-act="rename-category" data-cat="' + esc(name) + '">改名</button>' +
-      '<button class="btn danger small" data-act="delete-category" data-cat="' + esc(name) + '">删除</button></div>';
+      '<button class="btn ghost small" data-act="rename-category" data-cat="' + esc(name) + '">' + icon('pencil') + '改名</button>' +
+      '<button class="btn danger small" data-act="delete-category" data-cat="' + esc(name) + '">' + icon('trash') + '删除</button></div>';
   }
 
   function openCategoryManager(opts) {
@@ -1297,14 +1326,14 @@
     const rows = names.map(categoryRowHtml).join('');
     const html = '<div class="cat-manager-head"><div class="cat-manager-title"><h3>分类管理</h3>' +
       '<div class="sub">' + (names.length ? names.length + ' 个分类' : '还没有分类') + ' · 可新建、改名、合并或删除</div></div>' +
-      '<button class="btn ghost small" data-act="close-modal">完成</button></div>' +
+      '<button class="btn ghost small" data-act="close-modal">' + icon('check') + '完成</button></div>' +
       '<div class="cat-create"><input id="newCatName" class="text" maxlength="20" autocomplete="off" placeholder="输入新分类名称">' +
-      '<button class="btn primary small" data-act="create-category">新建</button></div>' +
+      '<button class="btn primary small" data-act="create-category">' + icon('plus') + '新建</button></div>' +
       (names.length
         ? '<div class="cat-manage-tools"><label class="cat-check-all"><input type="checkbox" id="catAll"><span>全选</span></label>' +
           '<span id="catSelectedCount" class="cat-selected">已选 0 个</span><span class="grow"></span>' +
-          '<button class="btn small" id="catBatchRename" data-act="batch-rename-categories" disabled>批量改名</button>' +
-          '<button class="btn danger small" id="catBatchDelete" data-act="batch-delete-categories" disabled>批量删除</button></div>' +
+          '<button class="btn small" id="catBatchRename" data-act="batch-rename-categories" disabled>' + icon('pencil') + '批量改名</button>' +
+          '<button class="btn danger small" id="catBatchDelete" data-act="batch-delete-categories" disabled>' + icon('trash') + '批量删除</button></div>' +
           '<div class="cat-manage-list">' + rows + '</div>'
         : '<div class="cat-manage-empty">还没有分类，先在上面新建一个。</div>') +
       '<div class="hint">删除分类不会删除资料或记录；资料会回到“待分类”，记录会回到“未分类”。批量改名会把选中的分类合并成一个名字。</div>';
@@ -1338,6 +1367,120 @@
     toast('分类已创建');
   }
 
+  function sharedPendingItems() {
+    if (!QB.hasNative() || !window.Native.sharedInfo) return [];
+    try {
+      const arr = JSON.parse(Native.sharedInfo() || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+  }
+
+  function sharedStamp() {
+    const d = new Date();
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function openSharedImport(items) {
+    if (!items || !items.length) return;
+    const hasImage = items.some((it) => !it.text && /^image\//.test(String(it.mime || '')));
+    const rows = items.map((it) => {
+      const isText = !!it.text;
+      const badge = isText ? { label: 'TXT', cls: 'other' } : fileBadge({ ext: localExt(it.name) });
+      const sub = isText
+        ? '文本 · ' + String(it.text || '').length + ' 字'
+        : (it.name.split('.').pop().toUpperCase() + ' · ' + fmtSize(it.size));
+      return '<div class="share-item"><span class="ftype ' + badge.cls + '">' + badge.label + '</span>' +
+        '<div class="share-main"><b>' + esc(isText ? '分享文本' : it.name) + '</b><span>' + esc(sub) + '</span></div></div>';
+    }).join('');
+    const options = categoryNames().map((c) => '<option value="' + esc(c) + '"></option>').join('');
+    openModal('<h3>导入分享内容</h3>' +
+      '<div class="sub">收到 ' + items.length + ' 个项目 · 会复制到本机资料库，原文件不受影响</div>' +
+      '<div class="share-list">' + rows + '</div>' +
+      '<div class="field"><label>分类</label><input id="shareCategory" class="text" list="shareCats" maxlength="20" placeholder="可选择已有分类"><datalist id="shareCats">' + options + '</datalist></div>' +
+      (hasImage ? '<label class="upload-raw"><input type="checkbox" id="shareRaw"><span><b>图片保留原图</b></span></label>' +
+        '<div class="hint">默认把超过 700KB 的图片压到最长边 2000px、约 1.2MB 以内。</div>' : '') +
+      '<div class="actions"><button class="btn" data-act="cancel-shared">' + icon('close') + '忽略</button>' +
+      '<button class="btn primary" data-act="import-shared">' + icon('download') + '导入</button></div>');
+  }
+
+  async function importSharedItems() {
+    const items = sharedPendingItems();
+    if (!items.length) { closeModal(); return; }
+    const category = (($('shareCategory') || {}).value || '').trim();
+    const raw = !!($('shareRaw') && $('shareRaw').checked);
+    let done = 0;
+    let skipped = 0;
+    const failed = [];
+    for (const it of items) {
+      try {
+        if (it.text) {
+          let name = '分享文本 ' + sharedStamp();
+          let n = 2;
+          while (db.filesCache.some((f) => f.name === name)) { name = '分享文本 ' + sharedStamp() + ' (' + n + ')'; n++; }
+          const file = new File([it.text], name + '.txt', { type: 'text/plain' });
+          await saveLocalFile(file, { presetName: name, presetCategory: category });
+          try { if (Native.clearShared) Native.clearShared(it.token); } catch (e) {}
+          done++;
+          continue;
+        }
+        const dup = db.filesCache.find((f) => f.name === it.name && Number(f.size) === Number(it.size));
+        if (dup) {
+          try { if (Native.clearShared) Native.clearShared(it.token); } catch (e) {}
+          skipped++;
+          continue;
+        }
+        const url = 'https://app.local/shared/' + encodeURIComponent(it.token);
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = await res.blob();
+        let file = new File([blob], it.name, { type: it.mime || blob.type || 'application/octet-stream' });
+        if (!raw && isImageUpload(file)) {
+          const c = await compressImageForUpload(file);
+          if (c.changed) file = c.file;
+        }
+        if (file.size > 25 * 1024 * 1024) throw new Error('超过 25MB');
+        await saveLocalFile(file, { presetCategory: category });
+        try { if (Native.clearShared) Native.clearShared(it.token); } catch (e) {}
+        done++;
+      } catch (e) {
+        failed.push(it.name || '文本');
+      }
+    }
+    if (failed.length) {
+      toast('已导入 ' + done + ' 个，' + failed.length + ' 个失败：' + failed[0]);
+      const rest = sharedPendingItems();
+      if (rest.length) { closeModal(); setTimeout(() => openSharedImport(rest), 100); }
+      else closeModal();
+    } else {
+      closeModal();
+      toast(done ? '已导入 ' + done + ' 个' + (skipped ? '，跳过重复 ' + skipped + ' 个' : '') : '没有导入内容');
+    }
+    if (tab === 'files') renderFiles();
+  }
+
+  function ignoreShared() {
+    const items = sharedPendingItems();
+    items.forEach((it) => { try { if (Native.clearShared) Native.clearShared(it.token); } catch (e) {} });
+    closeModal();
+    toast('已忽略分享内容');
+  }
+
+  function maybeOpenSharedImport() {
+    if (!QB.hasNative() || !window.Native.sharedInfo) return;
+    const items = sharedPendingItems();
+    if (!items.length) return;
+    if (modal && !modal.classList.contains('hidden')) {
+      pendingSharedCheck = true;
+      toast('收到 ' + items.length + ' 个分享内容，关闭当前窗口后导入');
+      return;
+    }
+    openSharedImport(items);
+  }
+
+  window.__qbSharedChanged = function () {
+    setTimeout(maybeOpenSharedImport, 60);
+  };
+
   function materialCategories() {
     const out = [];
     (db.categories || []).forEach((x) => {
@@ -1357,34 +1500,85 @@
     return ext === '.txt' || ext === '.md';
   }
 
-  function openNewPaper() {
+  function openNewPaper(prefill) {
+    prefill = prefill || {};
     const cats = categoryNames();
     const options = cats.map((c) => '<option value="' + esc(c) + '"></option>').join('');
-    openModal('<h3>新建试卷</h3>' +
-      '<div class="field"><label>试卷名称</label><input id="paperName" class="text" maxlength="80" placeholder="例如：数据库期末卷"></div>' +
-      '<div class="field"><label>分类</label><input id="paperCategory" class="text" list="paperCats" maxlength="20" placeholder="例如：期末试卷"><datalist id="paperCats">' + options + '</datalist></div>' +
+    const useText = !!prefill.text;
+    openModal('<h3>' + (prefill.title || '新建试卷') + '</h3>' +
+      '<div class="field"><label>试卷名称</label><input id="paperName" class="text" maxlength="80" placeholder="例如：数据库期末卷" value="' + esc(prefill.name || '') + '"></div>' +
+      '<div class="field"><label>分类</label><input id="paperCategory" class="text" list="paperCats" maxlength="20" placeholder="例如：期末试卷" value="' + esc(prefill.category || '') + '"><datalist id="paperCats">' + options + '</datalist></div>' +
+      (useText ? '<input type="hidden" id="paperPrefillText" value="' + esc(prefill.text) + '">' : '') +
       '<div class="field"><label>内容</label>' +
-      '<div class="seg"><button class="on" data-act="paper-kind" data-kind="file">上传文件</button>' +
-      '<button data-act="paper-kind" data-kind="text">粘贴文本</button></div>' +
-      '<div id="paperFileBox"><input type="file" id="paperFile" class="paper-file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.gif,.txt,.md">' +
+      '<div class="seg"><button class="' + (useText ? '' : 'on') + '" data-act="paper-kind" data-kind="file">上传文件</button>' +
+      '<button class="' + (useText ? 'on' : '') + '" data-act="paper-kind" data-kind="text">粘贴文本</button></div>' +
+      '<div id="paperFileBox" class="' + (useText ? 'hidden' : '') + '"><input type="file" id="paperFile" class="paper-file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.gif,.txt,.md">' +
       '<div class="hint">支持 PDF、Word、图片或文本文件，单文件不超过 25MB。</div></div>' +
-      '<div id="paperTextBox" class="hidden"><textarea id="paperText" class="text" rows="8" placeholder="把试卷内容粘贴到这里"></textarea></div></div>' +
-      '<div class="actions"><button class="btn" data-act="close-modal">取消</button>' +
-      '<button class="btn primary" data-act="save-paper">保存</button></div>');
-    setTimeout(() => { const el = $('paperName'); if (el) el.focus(); }, 50);
+      '<div id="paperTextBox" class="' + (useText ? '' : 'hidden') + '"><textarea id="paperText" class="text" rows="8" placeholder="把试卷内容粘贴到这里">' + esc(prefill.text || '') + '</textarea></div></div>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">' + icon('close') + '取消</button>' +
+      '<button class="btn primary" data-act="save-paper">' + icon('check') + '保存</button></div>');
+    setTimeout(() => {
+      const el = $('paperName');
+      if (el && !el.value) el.focus();
+    }, 50);
+  }
+
+  function openEditPaper(id) {
+    const f = db.filesCache.find((x) => x.id === id);
+    if (!f) return;
+    const textPaper = isTextFile(f);
+    const options = categoryNames().map((c) => '<option value="' + esc(c) + '"></option>').join('');
+    openModal('<h3>编辑试卷</h3>' +
+      '<div class="field"><label>试卷名称</label><input id="editPaperName" class="text" maxlength="80" value="' + esc(f.name) + '"></div>' +
+      '<div class="field"><label>分类</label><input id="editPaperCategory" class="text" list="editPaperCats" maxlength="20" value="' + esc(f.category === '待分类' ? '' : (f.category || '')) + '"><datalist id="editPaperCats">' + options + '</datalist></div>' +
+      (textPaper ? '<div class="field"><label>正文</label><textarea id="editPaperText" class="text" rows="14" placeholder="试卷内容">正在读取…</textarea>' +
+        '<div class="hint">保存后会覆盖这份文本试卷，版本号加 1。</div></div>' : '') +
+      '<div class="field"><label>备注</label><textarea id="editPaperNote" class="text" rows="3" placeholder="可选">' + esc(f.note || '') + '</textarea></div>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">' + icon('close') + '取消</button>' +
+      '<button class="btn primary" data-act="save-paper-edit" data-id="' + esc(id) + '">' + icon('check') + '保存</button></div>');
+    if (textPaper) {
+      (async () => {
+        try {
+          let body = '';
+          const rec = await localGet(f.id);
+          if (rec && rec.blob) {
+            body = await rec.blob.text();
+          } else {
+            const url = fileUrl(f);
+            if (!url) throw new Error('本机文件不存在');
+            const res = await fetch(url);
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            body = await res.text();
+          }
+          const el = $('editPaperText');
+          if (el) el.value = body;
+        } catch (e) {
+          const el = $('editPaperText');
+          if (el) el.value = '';
+          toast('读取正文失败：' + e.message);
+        }
+      })();
+    }
   }
 
   function openTextPaper(f) {
     openModal('<h3>' + esc(f.name) + '</h3><div class="sub">' + esc(f.category || '待分类') + '</div>' +
       '<pre class="text-paper" id="textPaperBody">正在读取…</pre>' +
-      '<div class="actions"><button class="btn" data-act="close-modal">关闭</button></div>');
+      '<div class="actions"><button class="btn" data-act="close-modal">' + icon('close') + '关闭</button>' +
+      '<button class="btn primary" data-act="edit-paper" data-id="' + esc(f.id) + '">' + icon('pencil') + '编辑</button></div>');
     (async () => {
       try {
-        const url = fileUrl(f);
-        if (!url) throw new Error('本机文件不存在');
-        const res = await fetch(url);
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const text = await res.text();
+        let text = '';
+        const rec = await localGet(f.id);
+        if (rec && rec.blob) {
+          text = await rec.blob.text();
+        } else {
+          const url = fileUrl(f);
+          if (!url) throw new Error('本机文件不存在');
+          const res = await fetch(url);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          text = await res.text();
+        }
         const el = $('textPaperBody');
         if (el) el.textContent = text || '（空文件）';
       } catch (e) {
@@ -1407,19 +1601,19 @@
     }
 
     let html = '<div class="top"><h1>资料<span class="sub">' + db.filesCache.length + ' 份</span></h1>' +
-      '<button class="btn ghost small" data-act="manage-categories">分类管理</button></div>' +
-      '<div class="material-actions"><button class="btn primary" data-act="new-paper">＋ 新建试卷</button>' +
-      '<button class="icon-btn" data-act="sync-files" title="刷新">↻</button></div>';
+      '<button class="btn ghost small" data-act="manage-categories">' + icon('tag') + '分类管理</button></div>' +
+      '<div class="material-actions"><button class="btn primary" data-act="new-paper">' + icon('plus') + '新建试卷</button>' +
+      '<button class="icon-btn" data-act="sync-files" title="刷新">' + icon('refresh') + '</button></div>';
 
     html += '<div class="cat-bar"><button class="chip ' + (!fileCategory ? 'on' : '') + '" data-act="paper-cat" data-cat="">全部</button>';
     cats.forEach((c) => {
       html += '<button class="chip ' + (fileCategory === c ? 'on' : '') + '" data-act="paper-cat" data-cat="' + esc(c) + '">' + esc(c) + '</button>';
     });
-    html += '<button class="chip add" data-act="new-category">＋ 分类</button></div>';
+    html += '<button class="chip add" data-act="new-category">' + icon('plus') + '分类</button></div>';
 
-    html += '<div class="explorer-toolbar"><label class="explorer-search"><span>⌕</span>' +
+    html += '<div class="explorer-toolbar"><label class="explorer-search">' + icon('search') +
       '<input id="fileSearch" class="text" placeholder="搜索试卷" value="' + esc(fileQuery) + '"></label>' +
-      (db.trashCache.length ? '<button class="tool-btn" data-act="open-trash">垃圾站 <b>' + db.trashCache.length + '</b></button>' : '') +
+      (db.trashCache.length ? '<button class="tool-btn" data-act="open-trash">' + icon('trash') + '垃圾站 <b>' + db.trashCache.length + '</b></button>' : '') +
       '</div>';
 
     if (!list.length) {
@@ -1462,8 +1656,8 @@
         '<div class="file-primary"><div class="file-name">' + esc(f.name) + '</div>' +
         '<div class="file-sub">' + esc(f.code || '') + '</div></div>' +
         '<span class="file-date">' + esc(fmtDate(f.trashedAt)) + '</span>' +
-        '<div class="trash-actions"><button class="btn small" data-act="restore-file" data-id="' + f.id + '">还原</button>' +
-        '<button class="btn danger small" data-act="purge-file" data-id="' + f.id + '">彻底删除</button></div></div>';
+        '<div class="trash-actions"><button class="btn small" data-act="restore-file" data-id="' + f.id + '">' + icon('swap') + '还原</button>' +
+        '<button class="btn danger small" data-act="purge-file" data-id="' + f.id + '">' + icon('trash') + '彻底删除</button></div></div>';
     });
     html += '</div>';
     view.innerHTML = html;
@@ -1486,17 +1680,18 @@
       preview = '<img class="file-preview" src="' + esc(fileUrl(f)) + '" alt="' + esc(f.name) + '">';
     }
     openModal('<div class="detail-head"><h3>' + esc(f.code) + ' · ' + esc(f.name) + '</h3>' +
-      '<button class="icon-btn" data-act="close-modal" title="关闭">✕</button></div>' +
+      '<button class="icon-btn" data-act="close-modal" title="关闭">' + icon('close') + '</button></div>' +
       '<div class="sub">' + extLabel(f) + ' · ' + fmtSize(f.size) + ' · v' + (f.version || 1) +
       ' · ' + fmtDate(f.updatedAt) + (!mine ? ' · 共享文件' : '') + (f._pending ? ' · 有本地未上传的修改' : '') + '</div>' +
       preview +
       (f.note ? '<div class="browse-answer" style="margin-top:10px"><div class="label">备注</div><div class="body">' + esc(f.note) + '</div></div>' : '') +
       related +
       '<div class="actions" style="margin-top:12px">' +
-      '<button class="btn primary" data-act="view-file" data-id="' + f.id + '">打开</button>' +
-      (f.marked ? '<button class="btn" data-act="open-marked" data-id="' + f.id + '">打开批注版</button>' : '') +
-      (mine ? '<button class="btn small" data-act="replace-file" data-id="' + f.id + '">替换</button>' +
-      '<button class="btn danger small" data-act="delete-file" data-id="' + f.id + '">删除</button></div>' : '</div>') +
+      '<button class="btn primary" data-act="view-file" data-id="' + f.id + '">' + icon('eye') + '打开</button>' +
+      (f.marked ? '<button class="btn" data-act="open-marked" data-id="' + f.id + '">' + icon('eye') + '打开批注版</button>' : '') +
+      (mine ? '<button class="btn" data-act="edit-paper" data-id="' + f.id + '">' + icon('pencil') + '编辑</button>' +
+      '<button class="btn small" data-act="replace-file" data-id="' + f.id + '">' + icon('swap') + '替换</button>' +
+      '<button class="btn danger small" data-act="delete-file" data-id="' + f.id + '">' + icon('trash') + '删除</button></div>' : '</div>') +
       (mine ? '<details class="edit-box"><summary>属性</summary>' +
       '<input class="text" id="feName" value="' + esc(f.name) + '" placeholder="文件名">' +
       '<input class="text" id="feCat" value="' + esc(f.category || '') + '" list="feCatList" placeholder="分类（可选）">' +
@@ -1526,8 +1721,8 @@
         '<label class="upload-raw"><input type="checkbox" id="rawUpload">' +
         '<span><b>上传原图（不压缩）</b></span></label>' +
         '<div class="hint">默认会把超过 700KB 的图片压到最长边 2000px、约 1.2MB 以内；勾选则保留原图。</div>' +
-        '<div class="actions"><button class="btn" data-act="upload-mode-cancel">取消</button>' +
-        '<button class="btn primary" data-act="upload-mode-ok">开始上传</button></div>');
+        '<div class="actions"><button class="btn" data-act="upload-mode-cancel">' + icon('close') + '取消</button>' +
+        '<button class="btn primary" data-act="upload-mode-ok">' + icon('upload') + '开始上传</button></div>');
     });
   }
 
@@ -1706,6 +1901,7 @@
       ext: f.marked.ext || f.ext,
     }) : f;
     const ext = (vf.ext || '').toLowerCase();
+    if (ext === '.txt' || ext === '.md') { openTextPaper(f); return; }
     let type = 'other';
     if (['.pdf'].includes(ext)) type = 'pdf';
     else if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) type = 'image';
@@ -2486,6 +2682,10 @@
     }
     modal.classList.add('hidden');
     modalBody.innerHTML = '';
+    if (pendingSharedCheck) {
+      pendingSharedCheck = false;
+      setTimeout(maybeOpenSharedImport, 80);
+    }
   }
 
   function openSheet() {
@@ -2513,10 +2713,10 @@
   function openAbout() {
     openModal('<h3>关于</h3><div class="about-version">QuizBook ' + esc(appVersion()) + '</div>' +
       '<div class="about-row"><div><b>检查更新</b><span>从 GitHub Releases 拉取最新版本</span></div>' +
-      '<button class="btn small" data-act="check-update">检查</button></div>' +
+      '<button class="btn small" data-act="check-update">' + icon('refresh') + '检查</button></div>' +
       '<div class="about-row"><div><b>GitHub 下载</b><span>xf94666/test</span></div>' +
-      '<button class="btn small" data-act="open-github">打开</button></div>' +
-      '<div class="actions"><button class="btn" data-act="close-modal">关闭</button></div>');
+      '<button class="btn small" data-act="open-github">' + icon('external') + '打开</button></div>' +
+      '<div class="actions"><button class="btn" data-act="close-modal">' + icon('close') + '关闭</button></div>');
   }
 
   // ── 更新（GitHub Releases）──────────────────────────────────
@@ -2642,6 +2842,7 @@
 
   window.__qbResume = function () {
     if (tab === 'me') renderMe();
+    setTimeout(maybeOpenSharedImport, 250);
     if (pendingUpdateAfterPermission && canInstallUpdates() && updateInfo && updateInfo.hasUpdate) {
       pendingUpdateAfterPermission = false;
       setTimeout(() => { if (updateInfo && updateInfo.hasUpdate) startUpdateDownload(); }, 350);
@@ -2892,6 +3093,8 @@
       return;
     }
     if (act === 'manage-categories') { openCategoryManager(); return; }
+    if (act === 'import-shared') { (async () => { await importSharedItems(); })(); return; }
+    if (act === 'cancel-shared') { ignoreShared(); return; }
     if (act === 'new-category') { openCategoryManager({ focusCreate: true }); return; }
     if (act === 'create-category') { createCategoryFromInput(); return; }
     if (act === 'rename-category') {
@@ -2939,6 +3142,50 @@
       return;
     }
     if (act === 'new-paper') { openNewPaper(); return; }
+    if (act === 'edit-paper') { openEditPaper(b.getAttribute('data-id')); return; }
+    if (act === 'save-paper-edit') {
+      (async () => {
+        const id = b.getAttribute('data-id');
+        const f = db.filesCache.find((x) => x.id === id);
+        if (!f) return;
+        const name = (($('editPaperName') || {}).value || '').trim();
+        if (!name) { toast('试卷名称不能为空'); return; }
+        const category = (($('editPaperCategory') || {}).value || '').trim() || '待分类';
+        const note = (($('editPaperNote') || {}).value || '').trim();
+        const now = new Date().toISOString();
+        if (isTextFile(f)) {
+          const el = $('editPaperText');
+          const body = el ? el.value : '';
+          if (body === '正在读取…') { toast('正文还在读取，请稍等一下'); return; }
+          if (!body.trim()) { toast('正文不能为空'); return; }
+          const base = name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || '试卷';
+          const ext = f.ext === '.md' ? '.md' : '.txt';
+          const file = new File([body], base + ext, { type: ext === '.md' ? 'text/markdown' : 'text/plain' });
+          try {
+            await localPut({ id: f.id, blob: file });
+          } catch (e) {
+            toast('保存正文失败：' + e.message);
+            return;
+          }
+          if (f._url) { try { URL.revokeObjectURL(f._url); } catch (e) {} }
+          f._url = URL.createObjectURL(file);
+          f.ext = ext;
+          f.size = file.size;
+          f.version = (Number(f.version) || 1) + 1;
+        }
+        f.name = name;
+        f.category = category;
+        ensureCategory(category);
+        f.note = note;
+        f.updatedAt = now;
+        delete db.fileEdits[id];
+        save();
+        closeModal();
+        if (tab === 'files') renderFiles();
+        toast('已保存修改');
+      })();
+      return;
+    }
     if (act === 'paper-kind') {
       const kind = b.getAttribute('data-kind') || 'file';
       Array.prototype.forEach.call(document.querySelectorAll('[data-act="paper-kind"]'), (x) => {
@@ -3113,7 +3360,13 @@
       if (f) { if (viewer) closeViewer(); openExternalFile(f); }
       return;
     }
-    if (act === 'view-file') { openViewer(b.getAttribute('data-id')); return; }
+    if (act === 'view-file') {
+      const id = b.getAttribute('data-id');
+      const f = db.filesCache.find((x) => x.id === id);
+      if (f && isTextFile(f)) { openTextPaper(f); return; }
+      openViewer(id);
+      return;
+    }
     if (act === 'open-marked') {
       const f = db.filesCache.find((x) => x.id === b.getAttribute('data-id'));
       if (!f || !f.marked) return;
@@ -3487,6 +3740,7 @@
     renderSideUser(currentUser);
     await hydrateLocalFiles();
     showTab('files');
+    setTimeout(maybeOpenSharedImport, 500);
     if (autoUpdateEnabled() && QB.hasNative() && window.Native.checkUpdate) setTimeout(() => checkUpdate(true), 2500);
   }
 
